@@ -347,7 +347,8 @@ fn providers(scope: Scope, question: &str) -> Vec<Provider> {
     let mut chosen = match scope {
         Scope::Web => {
             let korean = question.chars().any(|c| ('\u{ac00}'..='\u{d7a3}').contains(&c));
-            vec![Provider::Wikipedia(if korean { "ko" } else { "en" }.into())]
+            let wikipedia = Provider::Wikipedia(if korean { "ko" } else { "en" }.into());
+            return vec![Provider::DuckDuckGo, wikipedia];
         }
         Scope::Academic => {
             vec![Provider::Arxiv, Provider::OpenAlex, Provider::Crossref, Provider::EuropePmc]
@@ -572,6 +573,8 @@ mod tests {
         };
         assert!(has("딥러닝이 뭐야?", "ko"));
         assert!(has("what is BM25", "en"));
+        // Fusion breaks ties by order, and the open web should win them.
+        assert_eq!(providers(Scope::Web, "x")[0], Provider::DuckDuckGo);
         assert_eq!(providers(Scope::Academic, "x").len(), 5);
         assert_eq!(providers(Scope::Community, "x").len(), 4);
     }
