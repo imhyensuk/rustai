@@ -102,6 +102,7 @@ pub mod parse;
 pub mod pipeline;
 pub mod rank;
 pub mod search;
+mod sources;
 pub mod text;
 
 #[cfg(feature = "python")]

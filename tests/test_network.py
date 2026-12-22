@@ -45,6 +45,16 @@ class TestFetch:
         assert "jump to content" not in lowered
         assert "privacy policy" not in lowered
 
+    @pytest.mark.parametrize("url, heading", [
+        ("https://stackoverflow.com/questions/231767", "Accepted answer"),
+        ("https://arxiv.org/abs/2310.06839", "Introduction"),
+        ("https://doi.org/10.3389/fbioe.2023.1143157", "Introduction"),
+    ])
+    def test_reads_past_the_page_to_the_content(self, client, url, heading):
+        article = client.read([url], raise_on_error=True)[0]
+        assert len(article.text) > 10_000
+        assert any(heading in u.text for u in article.units if u.kind == "heading")
+
     def test_batch_survives_a_dead_url(self, client):
         pages = client.fetch(
             ["https://example.com/", "https://no-such-host.invalid/"],

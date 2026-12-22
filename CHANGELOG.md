@@ -6,6 +6,28 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Stack Exchange questions, arXiv papers and articles in Europe PMC are read
+  in full.** `read` and `research` go through those sites' own APIs: the
+  question with its answers, where the page returns a 403; the paper, where the
+  arXiv link is an abstract or a PDF; and open-access full text, where Europe
+  PMC, PMC, PubMed and many publishers' pages yield next to nothing. DOIs are
+  looked up too. The page is used when the API has nothing, and `fetch` always
+  returns the page itself. Over five scholarly questions, pages with more than
+  500 characters went from 1.8 to 4.6 of the five asked for.
+
+### Changed
+
+- `Article.url` for an arXiv paper is the HTML version it was read from.
+- The published limits of the arXiv and NCBI APIs are kept, unless
+  `respect_crawl_delay` is off.
+
+### Fixed
+
+- Three or more simultaneous requests to one host waited one delay between them
+  and then went together, ignoring the `Crawl-delay` they were waiting for.
+
 ## [0.5.0] — 2026-12-22
 
 Better answers in less time, and two gaps in the 0.4.0 security work closed.

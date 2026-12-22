@@ -296,7 +296,7 @@ fn slug_words(url: &str) -> String {
         .join(" ")
 }
 
-fn reader_for(xml: &str) -> Reader<&[u8]> {
+pub(crate) fn reader_for(xml: &str) -> Reader<&[u8]> {
     let mut reader = Reader::from_str(xml);
     let config = reader.config_mut();
     // Text is *not* trimmed here. quick-xml delivers `&amp;` as its own event,
@@ -311,7 +311,7 @@ fn reader_for(xml: &str) -> Reader<&[u8]> {
 }
 
 /// Drop the namespace prefix and lowercase, so `dc:date` and `DATE` agree.
-fn local_name(raw: &str) -> String {
+pub(crate) fn local_name(raw: &str) -> String {
     raw.rsplit(':').next().unwrap_or(raw).to_ascii_lowercase()
 }
 
@@ -321,7 +321,7 @@ fn local_name(raw: &str) -> String {
 /// since XML itself only predefines five. Feeds in the wild use the HTML set
 /// freely, so we hand named references to the HTML decoder and keep anything
 /// still unresolved verbatim rather than dropping it.
-fn resolve_ref(r: &quick_xml::events::BytesRef<'_>) -> String {
+pub(crate) fn resolve_ref(r: &quick_xml::events::BytesRef<'_>) -> String {
     if let Ok(Some(c)) = r.resolve_char_ref() {
         return c.to_string();
     }
@@ -341,7 +341,7 @@ fn field_key(name: &str) -> Option<&'static str> {
     })
 }
 
-fn attr(e: &quick_xml::events::BytesStart<'_>, key: &str) -> Option<String> {
+pub(crate) fn attr(e: &quick_xml::events::BytesStart<'_>, key: &str) -> Option<String> {
     e.attributes().flatten().find(|a| local_name(a.key.as_ref()) == key).and_then(|a| {
         let v = a.value.as_ref().trim().to_string();
         (!v.is_empty()).then_some(v)

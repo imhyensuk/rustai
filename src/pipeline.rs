@@ -17,6 +17,7 @@ use crate::http::{FetchConfig, Fetcher, Page};
 use crate::parse::{Article, ExtractOptions, extract_with};
 use crate::rank::{Context, SlimConfig, slim};
 use crate::search::{Router, SearchConfig, SearchOutcome, SearchResult};
+use crate::sources;
 
 /// How long a source may take before a lower-ranked one is started beside it.
 ///
@@ -74,8 +75,17 @@ impl Pipeline {
     }
 
     /// Fetch and extract, dropping nothing: failures come back in place.
+    ///
+    /// Stack Exchange questions, arXiv papers and articles in Europe PMC are
+    /// read through those sites' own APIs, which give the answers and the full
+    /// text where the page gives a refusal or an abstract. [`Pipeline::fetch`]
+    /// always returns the page itself.
     pub async fn read(&self, urls: &[String]) -> Vec<Result<Article>> {
-        let pages = self.fetch(urls).await;
+        let pages: Vec<Result<Page>> = futures_util::stream::iter(urls)
+            .map(|url| sources::read(self.fetcher(), url))
+            .buffered(self.fetcher().config().concurrency)
+            .collect()
+            .await;
         // Fetching was I/O-bound and is done; extraction is pure CPU, so it
         // moves to rayon rather than blocking a tokio worker.
         pages
@@ -152,7 +162,8 @@ impl Pipeline {
 
     /// Fetch and extract one page, or say which stage it was lost at.
     async fn read_one(&self, url: &str) -> std::result::Result<Article, (&'static str, String)> {
-        let page = self.fetcher().fetch(url).await.map_err(|e| ("fetch", e.to_string()))?;
+        let page =
+            sources::read(self.fetcher(), url).await.map_err(|e| ("fetch", e.to_string()))?;
         let opts = self.extract.clone();
         // Extraction is pure CPU, and the other downloads share this task.
         let extracted = tokio::task::spawn_blocking(move || {

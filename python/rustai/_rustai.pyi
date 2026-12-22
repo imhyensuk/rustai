@@ -490,6 +490,11 @@ class Client:
     ) -> list[Article]:
         """Fetch and extract in one step.
 
+        Stack Exchange questions, arXiv papers and articles in Europe PMC are
+        read through those sites' own APIs, which give the answers and the full
+        text where the page gives a refusal or an abstract. `fetch` always
+        returns the page itself.
+
         **The result is not 1:1 with the input** — see `fetch`. Match on
         `Article.url` rather than by position, or pass `raise_on_error=True`.
         """

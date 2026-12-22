@@ -615,6 +615,11 @@ impl Fetcher {
         parsed
     }
 
+    /// Leave a host alone for a while, because it asked.
+    pub(crate) async fn hold(&self, host: &str, wait: Duration) {
+        self.last_hit.lock().await.insert(host.to_string(), Instant::now() + wait);
+    }
+
     /// Space requests to one host apart, honouring `Crawl-delay` when larger.
     async fn pace(&self, url: &Url, crawl_delay: Option<f64>) {
         let host = url.host_str().unwrap_or_default().to_string();
@@ -627,6 +632,14 @@ impl Fetcher {
         {
             delay = delay.max(Duration::from_secs_f64(d.min(30.0)));
         }
+        // Limits published for an API rather than in a `robots.txt`.
+        if self.cfg.respect_crawl_delay {
+            delay = delay.max(match host.as_str() {
+                "eutils.ncbi.nlm.nih.gov" => Duration::from_millis(340), // three a second
+                "export.arxiv.org" => Duration::from_secs(3),
+                _ => Duration::ZERO,
+            });
+        }
         if delay.is_zero() {
             return;
         }
@@ -634,7 +647,8 @@ impl Fetcher {
             let mut map = self.last_hit.lock().await;
             let now = Instant::now();
             let wait = match map.get(&host) {
-                Some(prev) => delay.checked_sub(now.duration_since(*prev)),
+                // `prev` is in the future while others queue, or after `hold`.
+                Some(prev) => (*prev + delay).checked_duration_since(now),
                 None => None,
             };
             // Reserve our slot before releasing the lock, so concurrent callers
@@ -1288,6 +1302,30 @@ mod tests {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "cookie jar left at {mode:o}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn concurrent_requests_to_one_host_take_turns() {
+        let delay = Duration::from_millis(200);
+        let f = Fetcher::with_config(FetchConfig { per_host_delay: delay, ..Default::default() })
+            .unwrap();
+        let url = Url::parse("https://a.dev/").unwrap();
+        let start = Instant::now();
+        let turns = (0..4).map(|_| async {
+            f.pace(&url, None).await;
+            start.elapsed()
+        });
+        let mut turns = futures_util::future::join_all(turns).await;
+        turns.sort();
+        // Not three of them together after a single delay.
+        for (i, at) in turns.iter().enumerate() {
+            assert!(*at >= delay * i as u32, "request {i} went at {at:?}");
+        }
+
+        f.hold("a.dev", delay * 3).await;
+        let start = Instant::now();
+        f.pace(&url, None).await;
+        assert!(start.elapsed() >= delay * 3, "a hold was cut short");
     }
 
     #[test]

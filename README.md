@@ -291,6 +291,20 @@ For the minority of pages that ship an empty shell and build the DOM in
 JavaScript, an opt-in headless Chrome fallback fires — but only after a cheap
 static fetch has demonstrably failed, since rendering costs ~100× a fetch.
 
+Some sites say more through their API than on their pages, and `read` and
+`research` ask there first:
+
+| Link | What the page gives | What is read instead |
+|---|---|---|
+| Stack Overflow, Stack Exchange | a 403 | the question and its top five answers |
+| arXiv abstract or PDF | an abstract, or nothing | the HTML paper, when there is one |
+| Europe PMC, PMC, PubMed, DOIs | an empty shell, or a paywall | open-access full text, or the abstract |
+
+No key is needed. Stack Exchange allows an address 300 requests a day without
+one, shared with its search; past that, those pages fail as they did before. Its
+answers are licensed CC BY-SA, so keep the author names and the link if you
+republish them. `client.fetch(url)` always returns the page itself.
+
 ### 3. Denoiser — find the article, drop the furniture
 
 Three signals, in order:

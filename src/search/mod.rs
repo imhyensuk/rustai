@@ -29,6 +29,11 @@ use crate::http::Fetcher;
 
 pub use feeds::{parse_rss, parse_sitemap};
 
+/// Lenient XML reading, shared with [`crate::sources`].
+pub(crate) mod xml {
+    pub(crate) use super::feeds::{attr, local_name, reader_for, resolve_ref};
+}
+
 /// Reciprocal-rank-fusion constant. 60 is the value from the original paper and
 /// is not worth tuning: it only sets how fast rank influence decays.
 const RRF_K: f32 = 60.0;
