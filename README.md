@@ -537,7 +537,7 @@ so an editor will complete them.
 ```python
 research(
     query: str, *,
-    max_sources: int = 5,              # pages actually fetched and read
+    max_sources: int = 5,              # usable pages to collect
     max_tokens: int = 2048,            # context budget
     max_tokens_per_source: int | None = None,
     providers: Sequence[str] | None = None,
@@ -567,6 +567,7 @@ Client(*,
     browser_fallback: bool = False,    # headless Chrome, only after a static fetch fails
     proxies: Sequence[str] | None = None,
     cookie_file: str | None = None,
+    patience: float | None = 3.0,      # seconds stragglers get; None waits for all
     # extraction
     include_links: bool = True,
     include_images: bool = False,
@@ -584,6 +585,13 @@ raise because nothing is fetched yet. `max_sources` is **read depth** — how ma
 of those are actually fetched and extracted, which is what costs time. So
 `Client(max_results=20).research(q, max_sources=5)` casts a wide net and reads
 the best five of it.
+
+A page that fails is replaced by the next hit, and one that is slow gets a spare
+started beside it, so a run may request up to twice `max_sources`. `patience` is
+how long stragglers get once there is something to work with: a provider after
+another has found results, a page after half of `max_sources` are in. Whatever is
+left out is listed in `Research.failures`. Pass `None` for the most complete
+answer rather than the quickest, which matters most for scholarly providers.
 
 ### Client methods
 

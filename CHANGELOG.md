@@ -19,6 +19,16 @@ All notable changes to this project are documented here. The format follows
   so units of one section share them. The default weights moved toward
   relevance, and `diversity` now applies between sources only.
 - Function words in a question no longer count toward relevance.
+- **`research` stops when it has enough.** A page that fails is replaced by the
+  next result, a slow one has a spare started beside it after a second, and
+  the run ends once `max_sources` have arrived. Up to twice `max_sources` pages
+  may be requested. `Research.articles` is still ordered by rank.
+- **Stragglers get three seconds.** A search provider is left behind once
+  another has found results, and pages once half of `max_sources` are in.
+  Anything left out is in `Research.failures`. Crossref in particular is often
+  slower than that; pass `patience=None` to wait for everything as before.
+- Over nine live questions, twice each, `research` averaged 5.1s against 13.6s
+  in 0.4.0, and the slowest took 9s against 48s.
 
 ### Fixed
 
@@ -31,8 +41,14 @@ All notable changes to this project are documented here. The format follows
 - `slim` compared every candidate with everything already chosen on every
   round. Over five pages at 2,048 tokens it now takes about 25 ms, from 700.
 
+- **A redirect within one host waited out that host's delay again.** Since
+  0.4.0 every `http://arxiv.org` link took fifteen seconds to reach its own
+  `https` address.
+
 ### Added
 
+- `Client(patience=...)` and `SearchConfig::patience`. The new field means a
+  `SearchConfig` literal without `..Default::default()` no longer compiles.
 - `benches/ranking.py`, which scores the above against plain BM25.
 
 ## [0.4.0] — 2026-11-20

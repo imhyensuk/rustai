@@ -398,11 +398,16 @@ class Client:
     * `max_results` (this constructor) is search breadth -- how many fused
       hits `search` returns. Fetching nothing, it is cheap to raise.
     * `max_sources` (`research`) is read depth -- how many of those hits are
-      actually fetched and extracted. This is what costs time.
+      read. A page that fails is replaced by the next hit, and one that is
+      slow has a spare started beside it, so up to twice this many may be
+      requested; the run ends once enough have arrived.
 
-    So `Client(max_results=20).research(q, max_sources=5)` casts a wide net
-    and reads the best five of it. `max_results` was called `limit` in 0.2.0
-    and that name still works.
+    `patience` is how many seconds stragglers get once there is something to
+    work with: a search provider once another has found results, and a page
+    once half of `max_sources` have arrived. Whatever is left out is listed in
+    `Research.failures`. Raise it, or pass `None` to wait for everything, when
+    coverage matters more than time -- Crossref often needs longer than the
+    default of 3, and several papers from arXiv arrive fifteen seconds apart.
 
     `respect_crawl_delay` is why a fetch sometimes stalls for a long time with
     nothing on the network. A site may publish a `Crawl-delay` in its
@@ -450,6 +455,7 @@ class Client:
         index_mode: IndexMode = "auto",
         max_results: int | None = None,
         limit: int | None = None,
+        patience: float | None = 3.0,
     ) -> None:
         """Initialize self.  See help(type(self)) for accurate signature."""
         ...

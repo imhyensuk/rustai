@@ -401,6 +401,7 @@ impl Fetcher {
     /// was fetched without ever consulting that host's `robots.txt`.
     async fn fetch_following(&self, start: &Url, check_robots: bool) -> Result<Page> {
         let mut current = start.clone();
+        let mut previous_host: Option<String> = None;
         for _ in 0..=self.cfg.max_redirects {
             self.guard(&current)?;
             let crawl_delay = if check_robots {
@@ -412,7 +413,13 @@ impl Fetcher {
             } else {
                 None
             };
-            self.pace(&current, crawl_delay).await;
+            // A redirect within a host finishes the request already paced for.
+            // Waiting again made every `http://arxiv.org` link take fifteen
+            // seconds, on the way to its own `https` address.
+            if previous_host.as_deref() != current.host_str() {
+                self.pace(&current, crawl_delay).await;
+            }
+            previous_host = current.host_str().map(str::to_string);
             match self.get_with_retry(&current).await? {
                 Hop::Page(page) => return Ok(page),
                 Hop::Redirect(next) => current = next,

@@ -124,6 +124,26 @@ async fn a_302_is_followed_to_the_page_it_points_at() {
 }
 
 #[tokio::test]
+async fn a_redirect_within_a_host_is_not_paced_twice() {
+    let server = Server::start();
+    let delay = std::time::Duration::from_secs(3);
+    let fetcher = Fetcher::with_config(FetchConfig {
+        allow_private_hosts: true,
+        respect_robots: false,
+        per_host_delay: delay,
+        ..Default::default()
+    })
+    .expect("fetcher");
+
+    let start = std::time::Instant::now();
+    fetcher.fetch(&server.url("/start")).await.expect("fetch");
+    assert!(start.elapsed() < delay, "waited out the delay between hops");
+    // The next request is a new one, and still waits its turn.
+    fetcher.fetch(&server.url("/final")).await.expect("fetch");
+    assert!(start.elapsed() >= delay, "a separate request was not paced");
+}
+
+#[tokio::test]
 async fn a_redirect_loop_ends_instead_of_spinning() {
     let server = Server::start();
     let err = fetcher(false).fetch(&server.url("/loop")).await.expect_err("should give up");

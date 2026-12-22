@@ -693,11 +693,16 @@ impl PyResearch {
 /// * `max_results` (this constructor) is search breadth -- how many fused
 ///   hits `search` returns. Fetching nothing, it is cheap to raise.
 /// * `max_sources` (`research`) is read depth -- how many of those hits are
-///   actually fetched and extracted. This is what costs time.
+///   read. A page that fails is replaced by the next hit, and one that is
+///   slow has a spare started beside it, so up to twice this many may be
+///   requested; the run ends once enough have arrived.
 ///
-/// So `Client(max_results=20).research(q, max_sources=5)` casts a wide net
-/// and reads the best five of it. `max_results` was called `limit` in 0.2.0
-/// and that name still works.
+/// `patience` is how many seconds stragglers get once there is something to
+/// work with: a search provider once another has found results, and a page
+/// once half of `max_sources` have arrived. Whatever is left out is listed in
+/// `Research.failures`. Raise it, or pass `None` to wait for everything, when
+/// coverage matters more than time -- Crossref often needs longer than the
+/// default of 3, and several papers from arXiv arrive fifteen seconds apart.
 ///
 /// `respect_crawl_delay` is why a fetch sometimes stalls for a long time with
 /// nothing on the network. A site may publish a `Crawl-delay` in its
@@ -753,6 +758,7 @@ impl PyClient {
         index_mode = "auto",
         max_results = None,
         limit = None,
+        patience = 3.0,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -781,10 +787,15 @@ impl PyClient {
         index_mode: &str,
         max_results: Option<usize>,
         limit: Option<usize>,
+        patience: Option<f64>,
     ) -> PyResult<Self> {
         if !timeout.is_finite() || timeout <= 0.0 {
             return Err(PyValueError::new_err("timeout must be a positive number of seconds"));
         }
+        let patience = patience
+            .map(std::time::Duration::try_from_secs_f64)
+            .transpose()
+            .map_err(|_| PyValueError::new_err("patience must be a number of seconds"))?;
         if !(0.0..=1.0).contains(&diversity) {
             return Err(PyValueError::new_err("diversity must be between 0.0 and 1.0"));
         }
@@ -846,6 +857,7 @@ impl PyClient {
                 limit: max_results,
                 per_provider: max_results.max(10),
                 contact_email,
+                patience,
             })
             .extract(ExtractOptions {
                 render: RenderOptions { include_links, include_images, include_tables },
@@ -1252,6 +1264,7 @@ fn research(
         "auto",
         None,
         None,
+        Some(3.0),
     )?;
     client.research(py, query, max_sources)
 }

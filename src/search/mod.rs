@@ -17,6 +17,10 @@ mod searxng;
 mod wikipedia;
 
 use std::collections::HashMap;
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
 
 use url::Url;
 
@@ -190,6 +194,12 @@ pub struct SearchConfig {
     /// Both APIs route identified callers to a faster, more reliable pool.
     /// Leaving this unset works, but is slower and more likely to be throttled.
     pub contact_email: Option<String>,
+    /// How long to wait for stragglers once there is something to work with: a
+    /// provider once another has found results, and in
+    /// [`Pipeline::research`](crate::pipeline::Pipeline::research) a page once
+    /// half of those wanted have arrived. Whatever is left out is reported as
+    /// a failure. `None` waits for everything.
+    pub patience: Option<Duration>,
 }
 
 impl Default for SearchConfig {
@@ -199,6 +209,7 @@ impl Default for SearchConfig {
             limit: 10,
             per_provider: 15,
             contact_email: None,
+            patience: Some(Duration::from_secs(3)),
         }
     }
 }
@@ -230,6 +241,11 @@ impl Router {
         &self.fetcher
     }
 
+    /// How long stragglers get. See [`SearchConfig::patience`].
+    pub(crate) fn patience(&self) -> Option<Duration> {
+        self.cfg.patience
+    }
+
     /// Run the query against every configured provider.
     pub async fn search(&self, query: &str) -> SearchOutcome {
         let limit = self.cfg.per_provider;
@@ -240,7 +256,7 @@ impl Router {
             let query = query.to_string();
             let contact = contact.clone();
             async move {
-                let out = match &provider {
+                match &provider {
                     Provider::DuckDuckGo => duckduckgo::search(&fetcher, &query, limit).await,
                     Provider::Arxiv => academic::arxiv(&fetcher, &query, limit).await,
                     Provider::OpenAlex => {
@@ -264,18 +280,41 @@ impl Router {
                         feeds::search_sitemap(&fetcher, url, &query, limit).await
                     }
                     Provider::Index(url) => feeds::search_index(&fetcher, url, &query, limit).await,
-                };
-                (provider, out)
+                }
             }
         });
 
-        let outcomes = futures_util::future::join_all(tasks).await;
+        let mut pending: FuturesUnordered<_> =
+            tasks.enumerate().map(|(i, task)| async move { (i, task.await) }).collect();
+        let mut outcomes: Vec<Option<Result<Vec<RawHit>>>> =
+            self.cfg.providers.iter().map(|_| None).collect();
+
+        // Waiting for the slowest provider is only worth it while there is
+        // nothing else to work with.
+        let patience = self.cfg.patience.unwrap_or(Duration::ZERO);
+        let timer = tokio::time::sleep(patience);
+        tokio::pin!(timer);
+        let mut impatient = false;
+        let mut found = false;
+        while !(impatient && found) {
+            tokio::select! {
+                next = pending.next() => {
+                    let Some((i, out)) = next else { break };
+                    found |= out.as_ref().is_ok_and(|hits| !hits.is_empty());
+                    outcomes[i] = Some(out);
+                }
+                () = &mut timer, if self.cfg.patience.is_some() && !impatient => impatient = true,
+            }
+        }
+
         let mut failures = Vec::new();
         let mut ranked: Vec<(&'static str, Vec<RawHit>)> = Vec::new();
-        for (provider, out) in &outcomes {
+        for (provider, out) in self.cfg.providers.iter().zip(outcomes) {
+            let name = provider.name();
             match out {
-                Ok(hits) => ranked.push((provider.name(), hits.clone())),
-                Err(e) => failures.push((provider.name().to_string(), e.to_string())),
+                Some(Ok(hits)) => ranked.push((name, hits)),
+                Some(Err(e)) => failures.push((name.to_string(), e.to_string())),
+                None => failures.push((name.to_string(), format!("no answer within {patience:?}"))),
             }
         }
         SearchOutcome { results: fuse(&ranked, self.cfg.limit), failures }
