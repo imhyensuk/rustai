@@ -77,6 +77,8 @@ def self_test():
 
 ### Task 2: 측정과 관문 ⛔
 
+> **변경:** 사용자가 wigolo를 설치하지 않기로 했다. Step 2~4 대신 `--only rustai --questions benches/versus_questions_2.json`으로 재고, 16/20 이상이면 통과한다. 결과는 `benches/research_answers.md`에 적는다. Task 8의 비교표는 넣지 않는다.
+
 **Files:**
 - Create: `benches/versus_wigolo.md`
 
@@ -136,8 +138,11 @@ fn changing_providers_keeps_the_fetcher() {
 #[test] fn hangul_picks_the_korean_wikipedia() {
     assert!(providers(Scope::Web, "딥러닝이 뭐야?").contains(&Provider::Wikipedia("ko".into())));
     assert!(providers(Scope::Web, "what is BM25").contains(&Provider::Wikipedia("en".into())));
-    assert_eq!(providers(Scope::Academic, "x").len(), 4);
-    assert_eq!(providers(Scope::Community, "x").len(), 3);
+    assert_eq!(providers(Scope::Academic, "x").len(), 5);
+    assert_eq!(providers(Scope::Community, "x").len(), 4);
+    for s in [Scope::Web, Scope::Academic, Scope::Community] {
+        assert!(providers(s, "질문").contains(&Provider::DuckDuckGo));
+    }
 }
 #[test] fn budgets_are_clamped() {
     assert_eq!([None, Some(1), Some(900), Some(99_999)].map(|a| clamp_budget(a, 2048)), [2048, 256, 900, 8192]);

@@ -72,9 +72,9 @@ def verdict(ours, arms):
 
 def providers(case):
     if case["scope"] == "academic":
-        return ["arxiv", "openalex", "crossref", "europepmc"]
+        return ["arxiv", "openalex", "crossref", "europepmc", "duckduckgo"]
     if case["scope"] == "community":
-        return ["stackexchange", "hackernews", "github"]
+        return ["stackexchange", "hackernews", "github", "duckduckgo"]
     korean = re.search("[\uac00-\ud7a3]", case["q"])
     return ["duckduckgo", "wikipedia:ko" if korean else "wikipedia:en"]
 
@@ -169,6 +169,7 @@ def main():
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--only", choices=["rustai"])
     ap.add_argument("--limit", type=int)
+    ap.add_argument("--questions", type=pathlib.Path, default=QUESTIONS)
     ap.add_argument("--wigolo", help="path to the wigolo executable")
     ap.add_argument("--home", help="an empty directory for wigolo to live in")
     ap.add_argument("--out", help="write every row, with the text returned, as JSON")
@@ -178,7 +179,7 @@ def main():
     if not args.only and not (args.wigolo and args.home):
         ap.error("--wigolo and --home are needed unless --only rustai")
 
-    cases = json.loads(QUESTIONS.read_text(encoding="utf-8"))[:args.limit]
+    cases = json.loads(args.questions.read_text(encoding="utf-8"))[:args.limit]
     wigolo = None if args.only else Wigolo(args.wigolo, args.home)
     rows = {"rustai": [], **({} if args.only else {arm: [] for arm in ARMS})}
     for i, case in enumerate(cases):
@@ -231,6 +232,9 @@ def self_test():
     # A failed call is a question not answered, and says nothing about size.
     failed = [row(0, False, "timed out")]
     assert median_tokens([row(10, True), row(30, True)] + failed) == 20
+    # The specialist indexes are mostly English and answer nothing in Korean.
+    for scope in ("web", "academic", "community"):
+        assert "duckduckgo" in providers({"scope": scope, "q": "질문"}), scope
     print("self-test passed")
 
 

@@ -83,6 +83,16 @@ Claude Code와 Codex에서도 동작해야 하지만, 이미 웹 검색이 있�
 - **설치:** wigolo는 디스크 약 1.5GB를 쓴다. 설치 전에 사용자 허락을 받고, 홈 폴더와
   분리된 임시 폴더에 설치한 뒤 지운다.
 
+**변경 기록 (2026-12-23)**
+
+- 사용자가 wigolo를 설치하지 않기로 했다. 그래서 관문을 rustai 단독 측정으로 바꾼다:
+  **20문항 중 16개 이상**에서 정답을 담으면 통과. 기준은 측정 전에 정했다.
+- 첫 측정은 14/20으로 미달. 논문·커뮤니티 범위가 전문 검색처만 써서 4개를 놓쳤다.
+  6장처럼 고친 뒤, 같은 문제로 채점하지 않도록 새 질문 20개
+  (`benches/versus_questions_2.json`)로 다시 잰다.
+- wigolo와 비교하지 않았으므로 README와 홍보에서 wigolo보다 낫다고 쓰지 않는다.
+  10장의 비교표는 넣지 않는다.
+
 비교 스크립트는 `benches/versus_wigolo.py`로 남겨 누구나 다시 돌릴 수 있게 한다.
 
 ## 5. 사용자가 보는 모습
@@ -122,8 +132,11 @@ Claude Code: `claude mcp add rustai -- uvx rustai mcp`
 `scope`별 검색처:
 
 - `web`: DuckDuckGo + 위키백과. 질문에 한글이 있으면 한국어판, 없으면 영어판
-- `academic`: arXiv, OpenAlex, Crossref, Europe PMC
-- `community`: Stack Exchange(Stack Overflow), Hacker News, GitHub
+- `academic`: arXiv, OpenAlex, Crossref, Europe PMC + DuckDuckGo
+- `community`: Stack Exchange(Stack Overflow), Hacker News, GitHub + DuckDuckGo
+
+DuckDuckGo를 모든 범위에 넣는 이유: 전문 검색처는 대부분 영어라서 한국어 질문에
+결과가 없을 수 있다. 2026-12-23 측정에서 확인했다(4장의 변경 기록).
 
 자료 수는 5개로 고정한다.
 

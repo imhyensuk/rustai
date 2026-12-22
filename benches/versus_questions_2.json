@@ -1,0 +1,22 @@
+[
+  {"id": "tides", "q": "밀물과 썰물은 왜 생기나", "scope": "web", "must": ["달|moon", "인력|중력|gravit"]},
+  {"id": "yeonmal", "q": "연말정산에서 공제받을 수 있는 항목", "scope": "web", "must": ["신용\\s*카드", "의료비", "교육비|월세|기부금"]},
+  {"id": "kimchi", "q": "김치가 발효되는 원리", "scope": "web", "must": ["유산균|젖산균|lactobacill", "젖산|유산|산도|pH"]},
+  {"id": "vaccine", "q": "백신은 어떻게 면역을 만드나", "scope": "web", "must": ["항원|antigen", "항체|antibod", "기억\\s*(B|T|세포)|memory"]},
+  {"id": "docker_k8s", "q": "도커와 쿠버네티스의 차이", "scope": "web", "must": ["컨테이너|container", "오케스트레이션|orchestrat", "클러스터|cluster|노드|node"]},
+  {"id": "joseon_fall", "q": "임진왜란은 언제 일어났고 어떻게 끝났나", "scope": "web", "must": ["1592", "이순신|도요토미|히데요시", "1598|노량"]},
+  {"id": "tcp_udp", "q": "difference between TCP and UDP", "scope": "web", "must": ["connection", "reliab", "handshake|order|latency|overhead"]},
+  {"id": "vitamin_d", "q": "symptoms of vitamin D deficiency", "scope": "web", "must": ["bone", "muscle", "fatigue|rickets|osteomalacia|fracture"]},
+  {"id": "black_holes", "q": "how do black holes form", "scope": "web", "must": ["collapse", "star|supernova", "gravity|gravitational|mass"]},
+  {"id": "tokio_blocking", "q": "rust tokio spawn_blocking when to use", "scope": "web", "must": ["thread", "CPU|synchronous|sync\\b|blocking code", "runtime|executor|async"]},
+  {"id": "berlin_wall", "q": "why did the Berlin Wall fall", "scope": "web", "must": ["1989", "East German|GDR", "protest|Gorbachev|travel"]},
+  {"id": "sourdough", "q": "why is my sourdough bread dense", "scope": "web", "must": ["starter", "ferment|proof", "gluten|knead|hydration|oven"]},
+  {"id": "sleep_memory", "q": "수면이 기억 형성에 미치는 영향", "scope": "academic", "must": ["해마|hippocamp|공고화|응고화|consolidat", "서파|slow[- ]wave|REM|렘"]},
+  {"id": "microplastics", "q": "미세플라스틱이 인체 건강에 미치는 영향", "scope": "academic", "must": ["염증|inflammat|산화\\s*스트레스|oxidative", "세포|cell|혈액|blood|장\\b|gut"]},
+  {"id": "lora", "q": "LoRA low-rank adaptation of large language models", "scope": "academic", "must": ["parameter", "fine-?tun", "matri|rank decomposition|frozen|freez"]},
+  {"id": "mrna_lnp", "q": "lipid nanoparticle delivery of mRNA vaccines", "scope": "academic", "must": ["ionizable|cationic", "endosom|cholesterol|PEG", "immun|antigen|spike"]},
+  {"id": "npm_eacces", "q": "npm install EACCES 권한 오류 해결", "scope": "community", "must": ["sudo|chown|nvm", "node_modules|/usr/local|prefix|디렉[터토]리|폴더"]},
+  {"id": "pandas_warning", "q": "판다스 SettingWithCopyWarning 해결 방법", "scope": "community", "must": ["\\.loc", "copy\\(\\)|\\.copy|복사본|체인|chained"]},
+  {"id": "cors", "q": "CORS error no Access-Control-Allow-Origin header fix", "scope": "community", "must": ["server|backend", "preflight|OPTIONS|proxy|middleware|credentials"]},
+  {"id": "vim_exit", "q": "how to exit vim", "scope": "community", "must": [":q!|:q\\b", ":wq|:x\\b|ZZ", "\\bEsc\\b|escape"]}
+]
