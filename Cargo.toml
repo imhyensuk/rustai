@@ -12,7 +12,7 @@ documentation = "https://docs.rs/rustai-core"
 readme       = "README.md"
 keywords     = ["rag", "scraping", "llm", "html", "bm25"]
 categories   = ["web-programming::http-client", "text-processing", "api-bindings"]
-exclude      = ["/.github", "/benches", "/.venv"]
+exclude      = ["/.github", "/benches", "/docs", "/.venv"]
 
 [lib]
 # Matches the package name: `cargo add rustai-core` then `use rustai_core::…`.
@@ -38,6 +38,9 @@ browser = ["dep:chromiumoxide", "tokio/net", "tokio/io-util"]
 python = ["dep:pyo3"]
 extension-module = ["python", "pyo3/extension-module"]
 
+# The MCP server behind `rustai mcp`. Off for plain `cargo build`; on in the wheels.
+mcp = ["dep:rmcp"]
+
 [dependencies]
 tokio      = { version = "1.53", features = ["rt-multi-thread", "macros", "time", "sync"] }
 rayon      = "1.12"
@@ -45,6 +48,7 @@ wreq       = { version = "0.16", default-features = false, features = ["tokio-rt
 wreq-util  = { version = "0.2", optional = true, default-features = false, features = ["emulation", "emulation-serde"] }
 tl         = { version = "0.7", default-features = false }
 pyo3       = { version = "0.29", optional = true, features = ["abi3-py39"] }
+rmcp       = { version = "3.17", optional = true, default-features = false, features = ["server", "macros", "transport-io"] }
 chromiumoxide  = { version = "0.9", optional = true }
 futures-util   = { version = "0.3", default-features = false, features = ["std"] }
 serde      = { version = "1", features = ["derive"] }

@@ -89,6 +89,7 @@
 //! |---|---|---|
 //! | `impersonate` | yes | Chrome TLS/JA3 and HTTP/2 fingerprint emulation |
 //! | `python` | no | PyO3 bindings; enabled by maturin |
+//! | `mcp` | no | the MCP server that `rustai mcp` runs |
 //! | `browser` | no | headless-Chrome fallback for JS-gated pages |
 //! | `nightly-simd` | no | SIMD tokenisation in `tl`; **needs a nightly toolchain** |
 
@@ -98,6 +99,8 @@ pub mod chunk;
 pub mod denoise;
 pub mod error;
 pub mod http;
+#[cfg(feature = "mcp")]
+pub mod mcp;
 pub mod parse;
 pub mod pipeline;
 pub mod rank;
