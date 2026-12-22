@@ -51,6 +51,14 @@ All notable changes to this project are documented here. The format follows
   `SearchConfig` literal without `..Default::default()` no longer compiles.
 - `benches/ranking.py`, which scores the above against plain BM25.
 
+### Security
+
+- `serde_json`, `url` and `cookie` are updated past five advisories published
+  since 0.4.0. None is known to be reachable here: the `serde_json` stack
+  overflow needs a feature this build leaves off, the `url` one needs a `blob:`
+  URL and only `http` and `https` are accepted, and the `cookie` one concerns
+  encrypted cookies, which are not used.
+
 ## [0.4.0] — 2026-11-20
 
 A security release, and the reason it is `0.4.0` rather than a patch: three
