@@ -569,7 +569,12 @@ pub(crate) fn parse_europe_pmc(body: &str, limit: usize) -> Result<Vec<RawHit>> 
             let title = field("title")?;
             // Every record has a source and an id; a DOI is not guaranteed,
             // and a PMID even less so for preprints.
+            // An open-access copy is worth pointing at when there is one.
+            let open = field("isOpenAccess").as_deref() == Some("Y");
             let url = match (field("source"), field("id")) {
+                _ if open && field("pmcid").is_some() => {
+                    format!("https://europepmc.org/article/PMC/{}", field("pmcid")?)
+                }
                 (Some(source), Some(id)) => format!("https://europepmc.org/article/{source}/{id}"),
                 _ => format!("https://doi.org/{}", field("doi")?),
             };

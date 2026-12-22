@@ -616,8 +616,9 @@ the best five of it.
 
 A page that fails is replaced by the next hit, and one that is slow gets a spare
 started beside it, so a run may request up to twice `max_sources`. `patience` is
-how long stragglers get once there is something to work with: a provider after
-another has found results, a page after half of `max_sources` are in. Whatever is
+the most stragglers get once there is something to work with: a provider after
+another has found results, a page after half of `max_sources` are in, and any one
+page after three times as long. Whatever is
 left out is listed in `Research.failures`. Pass `None` for the most complete
 answer rather than the quickest, which matters most for scholarly providers.
 

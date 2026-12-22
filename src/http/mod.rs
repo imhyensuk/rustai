@@ -253,6 +253,8 @@ pub struct Fetcher {
     next_client: Arc<std::sync::atomic::AtomicUsize>,
     jar: Option<Arc<wreq::cookie::Jar>>,
     cache: Option<cache::Cache>,
+    /// Refuse, rather than sit out, a longer wait than this for a host's turn.
+    max_queue: Option<Duration>,
     /// Hosts this fetcher has touched. The cookie jar indexes by domain but
     /// does not expose that key, so a host-only cookie — which is most session
     /// cookies — cannot be attributed on the way back out without this.
@@ -341,6 +343,7 @@ impl Fetcher {
 
         Ok(Fetcher {
             cache,
+            max_queue: None,
             clients: Arc::new(clients),
             next_client: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             jar,
@@ -447,7 +450,7 @@ impl Fetcher {
             // Waiting again made every `http://arxiv.org` link take fifteen
             // seconds, on the way to its own `https` address.
             if previous_host.as_deref() != current.host_str() {
-                self.pace(&current, crawl_delay).await;
+                self.pace(&current, crawl_delay).await?;
             }
             previous_host = current.host_str().map(str::to_string);
             match self.get_with_retry(&current).await? {
@@ -659,8 +662,14 @@ impl Fetcher {
         parsed
     }
 
+    /// This fetcher, but answering [`Error::Queued`] instead of waiting longer
+    /// than `wait` for a host. No turn is taken, so nothing queues behind it.
+    pub(crate) fn unless_queued(&self, wait: Duration) -> Self {
+        Fetcher { max_queue: Some(wait), ..self.clone() }
+    }
+
     /// Space requests to one host apart, honouring `Crawl-delay` when larger.
-    async fn pace(&self, url: &Url, crawl_delay: Option<f64>) {
+    async fn pace(&self, url: &Url, crawl_delay: Option<f64>) -> Result<()> {
         let host = url.host_str().unwrap_or_default().to_string();
         if let Ok(mut visited) = self.visited.lock() {
             visited.insert(host.clone());
@@ -671,30 +680,31 @@ impl Fetcher {
         {
             delay = delay.max(Duration::from_secs_f64(d.min(30.0)));
         }
+        let wait = if delay.is_zero() {
+            Duration::ZERO
+        } else {
+            let mut map = self.last_hit.lock().await;
+            let now = Instant::now();
+            let wait = match map.get(&host) {
+                // `prev` is in the future while others queue, or after `hold`.
+                Some(prev) => (*prev + delay).saturating_duration_since(now),
+                None => Duration::ZERO,
+            };
+            if self.max_queue.is_some_and(|most| wait > most) {
+                return Err(Error::Queued { url: url.to_string(), wait });
+            }
+            // Reserve our slot before releasing the lock, so concurrent callers
+            // to the same host queue up instead of all sleeping the same amount.
+            map.insert(host.clone(), now + wait);
+            wait
+        };
+        tokio::time::sleep(wait).await;
         if self.cfg.respect_crawl_delay
             && let Some(limit) = Limit::of(&host)
         {
             limit.wait(&host).await;
         }
-        if delay.is_zero() {
-            return;
-        }
-        let wait = {
-            let mut map = self.last_hit.lock().await;
-            let now = Instant::now();
-            let wait = match map.get(&host) {
-                // `prev` is in the future while others queue, or after `hold`.
-                Some(prev) => (*prev + delay).checked_duration_since(now),
-                None => None,
-            };
-            // Reserve our slot before releasing the lock, so concurrent callers
-            // to the same host queue up instead of all sleeping the same amount.
-            map.insert(host, now + wait.unwrap_or_default());
-            wait
-        };
-        if let Some(wait) = wait {
-            tokio::time::sleep(wait).await;
-        }
+        Ok(())
     }
 
     #[cfg(feature = "browser")]
@@ -1428,7 +1438,7 @@ mod tests {
         let url = Url::parse("https://a.dev/").unwrap();
         let start = Instant::now();
         let turns = (0..4).map(|_| async {
-            f.pace(&url, None).await;
+            f.pace(&url, None).await.unwrap();
             start.elapsed()
         });
         let mut turns = futures_util::future::join_all(turns).await;
@@ -1437,6 +1447,13 @@ mod tests {
         for (i, at) in turns.iter().enumerate() {
             assert!(*at >= delay * i as u32, "request {i} went at {at:?}");
         }
+
+        // Somebody in a hurry is told so, and leaves the queue as it was.
+        let hurried = f.unless_queued(delay / 2);
+        assert!(matches!(hurried.pace(&url, None).await, Err(Error::Queued { .. })));
+        let start = Instant::now();
+        f.pace(&url, None).await.unwrap();
+        assert!(start.elapsed() < delay + delay / 2, "a refused request took a turn");
     }
 
     #[test]

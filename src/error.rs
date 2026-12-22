@@ -39,6 +39,15 @@ pub enum Error {
     #[error("blocked by robots.txt: {0}")]
     RobotsDenied(String),
 
+    /// The site asks for more time between requests than the caller would wait.
+    #[error("{url} is {wait:?} away: its site asks for time between requests")]
+    Queued {
+        /// URL that was not fetched.
+        url: String,
+        /// How long its turn was from coming.
+        wait: std::time::Duration,
+    },
+
     /// A URL could not be parsed or was not http(s).
     #[error("invalid url {0}")]
     InvalidUrl(String),

@@ -44,6 +44,8 @@ enum Source {
         id: String,
     },
     Arxiv(String),
+    /// An article in PubMed Central, by number.
+    Pmc(String),
     /// A Europe PMC search that matches one record.
     Paper(String),
     /// Possibly in Europe PMC, which covers the life sciences and little else.
@@ -117,7 +119,7 @@ fn is_plain(s: &str) -> bool {
 
 fn pmc(id: &str) -> Option<Source> {
     let digits = id.trim_start_matches(['P', 'M', 'C', 'p', 'm', 'c']);
-    is_plain(digits).then(|| Source::Paper(format!("PMCID:PMC{digits}")))
+    is_plain(digits).then(|| Source::Pmc(digits.to_string()))
 }
 
 fn arxiv_id(id: &str) -> Option<Source> {
@@ -136,6 +138,12 @@ pub(crate) async fn read(fetcher: &Fetcher, url: &str) -> Result<Page> {
             Err(_) => fetcher.fetch(url).await,
         },
         Some(Source::Arxiv(id)) => arxiv(fetcher, url, &id).await,
+        // The archive itself, which has the title and abstract too. Going by way
+        // of a search first would add a second to learn nothing.
+        Some(Source::Pmc(number)) => match full_text(fetcher, url, &number).await {
+            Ok(found) => Ok(found.page),
+            Err(_) => fetcher.fetch(url).await,
+        },
         Some(Source::Paper(query)) => match paper(fetcher, url, &query).await {
             Ok(found) => Ok(found.page),
             Err(_) => fetcher.fetch(url).await,
@@ -231,7 +239,8 @@ async fn arxiv(fetcher: &Fetcher, url: &str, id: &str) -> Result<Page> {
     match fetcher.fetch(&format!("https://arxiv.org/html/{id}")).await {
         Ok(page) => return Ok(page),
         // Asked not to, so neither is the abstract page fetched behind its back.
-        Err(e @ Error::RobotsDenied(_)) => return Err(e),
+        // Or asked to wait, and the caller would rather not.
+        Err(e @ (Error::RobotsDenied(_) | Error::Queued { .. })) => return Err(e),
         Err(_) => {}
     }
     // No HTML version. The abstract page would answer too, fifteen seconds from
@@ -265,14 +274,10 @@ async fn paper(fetcher: &Fetcher, url: &str, query: &str) -> Result<Paper> {
 
     if let (Some(id), Some("Y")) = (record["pmcid"].as_str(), record["isOpenAccess"].as_str()) {
         let number = id.trim_start_matches("PMC");
-        let full_text = format!("{NCBI}?db=pmc&id={number}&tool=rustai");
-        let reply = tokio::time::timeout(FULL_TEXT_PATIENCE, fetcher.fetch_api(&full_text)).await;
-        if let Ok(Ok(xml)) = reply {
-            let body = jats_to_html(&xml.body);
-            if !body.is_empty() {
-                let body = format!("<h2>Abstract</h2><p>{summary}</p>{body}");
-                return Ok(Paper { page: as_page(url, title, &body), full: true });
-            }
+        if let Ok(found) = full_text(fetcher, url, number).await
+            && found.full
+        {
+            return Ok(found);
         }
     }
     if summary.is_empty() {
@@ -281,19 +286,42 @@ async fn paper(fetcher: &Fetcher, url: &str, query: &str) -> Result<Paper> {
     Ok(Paper { page: as_page(url, title, &format!("<p>{summary}</p>")), full: false })
 }
 
-/// The `<body>` of a JATS article as HTML.
+async fn full_text(fetcher: &Fetcher, url: &str, number: &str) -> Result<Paper> {
+    let api = format!("{NCBI}?db=pmc&id={number}&tool=rustai");
+    let reply = tokio::time::timeout(FULL_TEXT_PATIENCE, fetcher.fetch_api(&api))
+        .await
+        .map_err(|_| Error::provider("ncbi", "too slow"))??;
+    let article = read_jats(&reply.body);
+    if article.html.is_empty() {
+        return Err(Error::provider("ncbi", format!("nothing to read in PMC{number}")));
+    }
+    Ok(Paper { page: as_page(url, &article.title, &article.html), full: article.full })
+}
+
+#[derive(Default)]
+struct Jats {
+    /// Escaped.
+    title: String,
+    html: String,
+    /// Whether there was a body, and not only an abstract.
+    full: bool,
+}
+
+/// The title, abstract and body of a JATS article, as HTML.
 ///
 /// JATS nests `<sec><title>` where HTML numbers its headings, and otherwise
 /// shares most of its vocabulary. Reference markers go: `[12]` in the middle of
 /// a sentence points at a list that is not here.
-fn jats_to_html(source: &str) -> String {
+fn read_jats(source: &str) -> Jats {
     static EMPTIED: LazyLock<Regex> = LazyLock::new(|| {
         // What is left of `<sup>1,2</sup>` or `[3–5]` without its numbers.
         Regex::new(r"<sup>[\s,;–—-]*</sup>|\s?[\[(][\s,;–—-]*[\])]").expect("static regex")
     });
     let mut reader = xml::reader_for(source);
+    let mut article = Jats::default();
     let mut out = String::new();
-    let mut in_body = false;
+    // Which of the three this is, or none: `front` and `back` hold much else.
+    let mut part: Option<Part> = None;
     let mut depth = 1usize;
     // How deep inside something unwanted; its children are unwanted too.
     let mut skipping = 0usize;
@@ -302,43 +330,92 @@ fn jats_to_html(source: &str) -> String {
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 let name = xml::local_name(e.name().as_ref());
-                if name == "body" {
-                    in_body = true;
-                } else if skipping > 0 || !in_body || unwanted(&name, &e) {
-                    skipping += usize::from(in_body);
-                } else {
-                    depth += usize::from(name == "sec");
-                    in_caption |= name == "caption";
-                    if let Some(tag) = html_tag(&name, depth, in_caption) {
-                        out.push_str(&format!("<{tag}>"));
-                    }
+                let Some(current) = part else {
+                    part = match name.as_str() {
+                        "article-title" if article.title.is_empty() => Some(Part::Title),
+                        // A paper may add a graphical one, or a plain-language one.
+                        "abstract" if out.is_empty() => {
+                            out.push_str("<h2>Abstract</h2>");
+                            depth = 2;
+                            Some(Part::Abstract)
+                        }
+                        "body" => {
+                            article.full = true;
+                            depth = 1;
+                            Some(Part::Body)
+                        }
+                        "back" => break,
+                        _ => None,
+                    };
+                    continue;
+                };
+                // The abstract's own title is "Abstract".
+                let repeated = current == Part::Abstract && depth == 2 && name == "title";
+                if skipping > 0 || repeated || unwanted(&name, &e) {
+                    skipping += 1;
+                    continue;
+                }
+                depth += usize::from(name == "sec");
+                in_caption |= name == "caption";
+                // A title is plain text wherever it is going.
+                if current != Part::Title
+                    && let Some(tag) = html_tag(&name, depth, in_caption)
+                {
+                    out.push_str(&format!("<{tag}>"));
                 }
             }
             Ok(Event::End(e)) => {
                 let name = xml::local_name(e.name().as_ref());
-                if name == "body" {
-                    break;
-                } else if skipping > 0 {
+                if skipping > 0 {
                     skipping -= 1;
-                } else if in_body {
-                    if let Some(tag) = html_tag(&name, depth, in_caption) {
-                        out.push_str(&format!("</{tag}>"));
+                    continue;
+                }
+                match (part, name.as_str()) {
+                    (None, _) => {}
+                    (Some(Part::Title), "article-title") | (Some(Part::Abstract), "abstract") => {
+                        part = None
                     }
-                    depth -= usize::from(name == "sec" && depth > 1);
-                    in_caption &= name != "caption";
+                    (Some(Part::Title), _) => {}
+                    (Some(Part::Body), "body") => break,
+                    _ => {
+                        if let Some(tag) = html_tag(&name, depth, in_caption) {
+                            out.push_str(&format!("</{tag}>"));
+                        }
+                        depth -= usize::from(name == "sec" && depth > 1);
+                        in_caption &= name != "caption";
+                    }
                 }
             }
-            Ok(Event::Text(t)) if in_body && skipping == 0 => {
-                out.push_str(&encode_text(t.as_ref() as &str));
+            Ok(Event::Text(t)) if skipping == 0 => {
+                let text = encode_text(t.as_ref() as &str);
+                match part {
+                    Some(Part::Title) => article.title.push_str(&text),
+                    Some(_) => out.push_str(&text),
+                    None => {}
+                }
             }
-            Ok(Event::GeneralRef(r)) if in_body && skipping == 0 => {
-                out.push_str(&encode_text(&xml::resolve_ref(&r)));
+            Ok(Event::GeneralRef(r)) if skipping == 0 => {
+                let text = xml::resolve_ref(&r);
+                match part {
+                    Some(Part::Title) => article.title.push_str(&encode_text(&text)),
+                    Some(_) => out.push_str(&encode_text(&text)),
+                    None => {}
+                }
             }
             Ok(Event::Eof) | Err(_) => break,
             Ok(_) => {}
         }
     }
-    EMPTIED.replace_all(&out, "").into_owned()
+    article.title = article.title.split_whitespace().collect::<Vec<_>>().join(" ");
+    article.html = EMPTIED.replace_all(&out, "").into_owned();
+    article
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    Title,
+    Abstract,
+    Body,
 }
 
 fn unwanted(name: &str, e: &quick_xml::events::BytesStart<'_>) -> bool {
@@ -401,9 +478,15 @@ mod tests {
             of("https://europepmc.org/article/MED/43200519"),
             paper("ext_id:43200519 src:MED")
         );
-        assert_eq!(of("https://europepmc.org/article/PMC/PMC97"), paper("PMCID:PMC97"));
-        assert_eq!(of("https://pmc.ncbi.nlm.nih.gov/articles/PMC97/"), paper("PMCID:PMC97"));
-        assert_eq!(of("https://www.ncbi.nlm.nih.gov/pmc/articles/PMC97/"), paper("PMCID:PMC97"));
+        assert_eq!(of("https://europepmc.org/article/PMC/PMC97"), Some(Source::Pmc("97".into())));
+        assert_eq!(
+            of("https://pmc.ncbi.nlm.nih.gov/articles/PMC97/"),
+            Some(Source::Pmc("97".into()))
+        );
+        assert_eq!(
+            of("https://www.ncbi.nlm.nih.gov/pmc/articles/PMC97/"),
+            Some(Source::Pmc("97".into()))
+        );
         assert_eq!(of("https://pubmed.ncbi.nlm.nih.gov/97/"), paper("ext_id:97 src:MED"));
         assert_eq!(of("https://doi.org/10.1/a%2Fb"), Some(Source::Doi("10.1/a/b".into())));
     }
@@ -448,7 +531,9 @@ mod tests {
 
     #[test]
     fn a_paper_becomes_headed_prose() {
-        let xml = r#"<article><front><p>Not this.</p></front><body>
+        let xml = r#"<article><front><p>Not this.</p><article-title>On <italic>T</italic> &amp;
+            cells</article-title><abstract><title>Abstract</title><p>In short.</p><sec><title>Aim</title><p>To know.</p></sec></abstract>
+            <abstract abstract-type="graphical"><p>Not this.</p></abstract></front><body>
             <sec><title>Results</title>
               <p>Cells degrade<sup><xref ref-type="bibr">1</xref>,<xref ref-type="bibr">2</xref></sup>
                  in air [<xref ref-type="bibr">3</xref>], see <xref ref-type="fig">Fig. 1</xref> &amp; T &lt; 5.</p>
@@ -457,7 +542,10 @@ mod tests {
               <fig><caption><title>Decay curves.</title></caption></fig>
             </sec><sec><title>Methods</title><p>We measured.</p></sec>
             </body><back><ref-list><p>Nor this.</p></ref-list></back></article>"#;
-        let html = jats_to_html(xml);
+        let article = read_jats(xml);
+        let html = article.html;
+        assert_eq!(article.title, "On T &amp; cells");
+        assert!(article.full && html.starts_with("<h2>Abstract</h2><p>In short.</p><h3>Aim</h3>"));
         assert!(html.contains("<h2>Results</h2>") && html.contains("<h3>In light</h3>"), "{html}");
         assert!(html.contains("<p>Decay curves.</p>"), "{html}");
         assert!(html.contains("<h2>Methods</h2>"), "depth was not restored: {html}");
@@ -466,6 +554,8 @@ mod tests {
         for gone in ["Not this", "Nor this", "File S1", "<sup>"] {
             assert!(!html.contains(gone), "{gone} survived: {html}");
         }
-        assert_eq!(jats_to_html("<article><front/></article>"), "");
+        assert_eq!(read_jats("<article><front/></article>").html, "");
+        let only = "<article><front><abstract><p>All there is.</p></abstract></front></article>";
+        assert!(!read_jats(only).full && read_jats(only).html.contains("All there is."));
     }
 }

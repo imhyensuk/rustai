@@ -23,7 +23,21 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **Scholarly questions take 3.7s on average, from 5.3s,** over five questions
+  asked twice, with as many sources. Web questions are unchanged.
+  - A search provider is given up on once it takes half as long again as most of
+    the others did, and never sooner than 1.5s. `patience` is the most it gets.
+  - A page whose site wants a long pause between requests gives its place to the
+    next result, and is waited for only if there are no more. Two arXiv papers
+    in one answer are fifteen seconds apart, and used to be dropped for it.
+  - PubMed Central articles are read in one request rather than two, and Europe
+    PMC results link to the open-access copy when there is one.
+- `research` settles for a single source after three times `patience`. It could
+  wait out every timeout before.
+- `rustai.research()` keeps its connections for the next call with the same
+  settings.
 - `Article.url` for an arXiv paper is the HTML version it was read from.
+- `Error` has a new variant, `Queued`, so an exhaustive `match` needs an arm.
 - The limits of the DuckDuckGo, arXiv, NCBI and Stack Exchange endpoints are
   kept, across every client in a program, unless `respect_crawl_delay` is off.
 

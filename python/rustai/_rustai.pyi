@@ -402,12 +402,13 @@ class Client:
       slow has a spare started beside it, so up to twice this many may be
       requested; the run ends once enough have arrived.
 
-    `patience` is how many seconds stragglers get once there is something to
-    work with: a search provider once another has found results, and a page
-    once half of `max_sources` have arrived. Whatever is left out is listed in
+    `patience` is the most seconds stragglers get once there is something to
+    work with: a search provider once another has found results, less if most
+    answered quickly, and a page once half of `max_sources` have arrived. After
+    three times as long a single page will do. Whatever is left out is listed in
     `Research.failures`. Raise it, or pass `None` to wait for everything, when
-    coverage matters more than time -- Crossref often needs longer than the
-    default of 3, and several papers from arXiv arrive fifteen seconds apart.
+    coverage matters more than time -- Crossref is often slower than the default
+    of 3, and several papers from arXiv arrive fifteen seconds apart.
 
     `cache_dir` keeps every page and search response in a directory for
     `cache_ttl` seconds, an hour by default, so a repeated question makes no

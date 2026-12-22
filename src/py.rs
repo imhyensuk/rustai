@@ -8,7 +8,7 @@
 //! its whole duration, so a `rustai` call in one Python thread does not stall
 //! the others — which is most of the point of doing this work outside Python.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyValueError};
@@ -43,7 +43,7 @@ impl From<Error> for PyErr {
     fn from(e: Error) -> PyErr {
         let msg = e.to_string();
         match e {
-            Error::Network { .. } => NetworkError::new_err(msg),
+            Error::Network { .. } | Error::Queued { .. } => NetworkError::new_err(msg),
             Error::Status { .. } => HttpStatusError::new_err(msg),
             Error::BodyTooLarge { .. } => NetworkError::new_err(msg),
             Error::RobotsDenied(_) => RobotsError::new_err(msg),
@@ -697,12 +697,13 @@ impl PyResearch {
 ///   slow has a spare started beside it, so up to twice this many may be
 ///   requested; the run ends once enough have arrived.
 ///
-/// `patience` is how many seconds stragglers get once there is something to
-/// work with: a search provider once another has found results, and a page
-/// once half of `max_sources` have arrived. Whatever is left out is listed in
+/// `patience` is the most seconds stragglers get once there is something to
+/// work with: a search provider once another has found results, less if most
+/// answered quickly, and a page once half of `max_sources` have arrived. After
+/// three times as long a single page will do. Whatever is left out is listed in
 /// `Research.failures`. Raise it, or pass `None` to wait for everything, when
-/// coverage matters more than time -- Crossref often needs longer than the
-/// default of 3, and several papers from arXiv arrive fifteen seconds apart.
+/// coverage matters more than time -- Crossref is often slower than the default
+/// of 3, and several papers from arXiv arrive fifteen seconds apart.
 ///
 /// `cache_dir` keeps every page and search response in a directory for
 /// `cache_ttl` seconds, an hour by default, so a repeated question makes no
@@ -1259,8 +1260,28 @@ fn research(
     respect_robots: bool,
     contact_email: Option<String>,
 ) -> PyResult<PyResearch> {
+    // A connection takes several round trips to open, so the last client is
+    // kept for the next call with the same settings. Not a random fingerprint:
+    // that is asked for in order to differ.
+    let key = format!(
+        "{:?}",
+        (
+            &providers,
+            impersonate,
+            respect_robots,
+            &contact_email,
+            max_tokens,
+            max_tokens_per_source
+        )
+    );
+    static LAST: Mutex<Option<(String, Arc<PyClient>)>> = Mutex::new(None);
+    let last = || LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let kept = last().as_ref().filter(|(k, _)| *k == key).map(|(_, client)| Arc::clone(client));
+    if let Some(client) = kept.filter(|_| impersonate != "random") {
+        return client.research(py, query, max_sources);
+    }
     let client = PyClient::new(
-        providers,
+        providers.clone(),
         16,
         20.0,
         impersonate,
@@ -1271,7 +1292,7 @@ fn research(
         8 * 1024 * 1024,
         "en-US,en;q=0.9",
         false,
-        contact_email,
+        contact_email.clone(),
         None,
         60.0,
         None,
@@ -1289,6 +1310,8 @@ fn research(
         None,
         3600.0,
     )?;
+    let client = Arc::new(client);
+    *last() = Some((key, Arc::clone(&client)));
     client.research(py, query, max_sources)
 }
 

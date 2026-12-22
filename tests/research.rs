@@ -98,7 +98,11 @@ impl Server {
 fn rss(root: &str, names: &str) -> String {
     let items: String = names
         .split(',')
-        .map(|n| format!("<item><title>tokio</title><link>{root}/{n}</link></item>"))
+        .map(|n| {
+            // A page called `localhost` is linked to by that name.
+            let root = if n == "localhost" { root.replace("127.0.0.1", n) } else { root.into() };
+            format!("<item><title>tokio</title><link>{root}/{n}</link></item>")
+        })
         .collect();
     format!("<?xml version=\"1.0\"?><rss version=\"2.0\"><channel>{items}</channel></rss>")
 }
@@ -158,6 +162,46 @@ async fn half_the_sources_will_do_when_the_rest_are_slow() {
     let (result, took) = server.research(&["alfa,bravo,slow,slower"], 4, PATIENCE).await;
     assert_eq!(paths(&result), ["alfa", "bravo"], "{:?}", result.failures);
     assert!(took < SLOW / 2, "waited {took:?}");
+}
+
+#[tokio::test]
+async fn one_source_will_do_in_the_end() {
+    let server = Server::start();
+    let patience = Some(Duration::from_millis(500));
+    let (result, took) = server.research(&["alfa,gone,slow,slower"], 4, patience).await;
+    assert_eq!(paths(&result), ["alfa"], "{:?}", result.failures);
+    assert!(took >= Duration::from_millis(1500) && took < SLOW, "took {took:?}");
+}
+
+#[tokio::test]
+async fn a_site_that_wants_a_pause_gives_way_to_others() {
+    let server = Server::start();
+    let research = |feed: &str| {
+        let pipeline = Pipeline::builder()
+            .fetch(FetchConfig {
+                allow_private_hosts: true,
+                respect_robots: false,
+                per_host_delay: Duration::from_secs(3),
+                ..Default::default()
+            })
+            .search(SearchConfig {
+                providers: vec![Provider::Rss(format!("{}/feed/{feed}", server.base))],
+                ..Default::default()
+            })
+            .build()
+            .expect("pipeline");
+        async move { pipeline.research("tokio", 1).await }
+    };
+    // The feed took the first turn at 127.0.0.1, and `localhost` is another
+    // host as far as queueing goes.
+    let start = Instant::now();
+    let result = research("alfa,localhost").await;
+    assert_eq!(paths(&result), ["localhost"], "{:?}", result.failures);
+    assert!(start.elapsed() < Duration::from_secs(2), "waited {:?}", start.elapsed());
+
+    // With nowhere else to go, the wait is worth it.
+    let result = research("alfa").await;
+    assert_eq!(paths(&result), ["alfa"], "{:?}", result.failures);
 }
 
 #[tokio::test]

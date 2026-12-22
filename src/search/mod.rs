@@ -38,6 +38,9 @@ pub(crate) mod xml {
 /// is not worth tuning: it only sets how fast rank influence decays.
 const RRF_K: f32 = 60.0;
 
+/// A provider is never given up on sooner than this, however quick the others.
+const LEAST_PATIENCE: Duration = Duration::from_millis(1500);
+
 /// Query parameters that identify a campaign, not a document.
 const TRACKING_PARAMS: &[&str] = &[
     "utm_source",
@@ -199,8 +202,9 @@ pub struct SearchConfig {
     /// Both APIs route identified callers to a faster, more reliable pool.
     /// Leaving this unset works, but is slower and more likely to be throttled.
     pub contact_email: Option<String>,
-    /// How long to wait for stragglers once there is something to work with: a
-    /// provider once another has found results, and in
+    /// The most to wait for stragglers once there is something to work with: a
+    /// provider once another has found results (less, when most answered
+    /// quickly), and in
     /// [`Pipeline::research`](crate::pipeline::Pipeline::research) a page once
     /// half of those wanted have arrived. Whatever is left out is reported as
     /// a failure. `None` waits for everything.
@@ -295,22 +299,31 @@ impl Router {
             self.cfg.providers.iter().map(|_| None).collect();
 
         // Waiting for the slowest provider is only worth it while there is
-        // nothing else to work with.
-        let patience = self.cfg.patience.unwrap_or(Duration::ZERO);
-        let timer = tokio::time::sleep(patience);
+        // nothing else to work with. How long is slow depends on the others:
+        // one that takes half as long again as most did will not be missed.
+        let started = tokio::time::Instant::now();
+        let patience = self.cfg.patience;
+        let timer = tokio::time::sleep(patience.unwrap_or_default());
         tokio::pin!(timer);
         let mut impatient = false;
-        let mut found = false;
-        while !(impatient && found) {
+        let mut found = 0;
+        while !(impatient && found > 0) {
             tokio::select! {
                 next = pending.next() => {
                     let Some((i, out)) = next else { break };
-                    found |= out.as_ref().is_ok_and(|hits| !hits.is_empty());
+                    found += usize::from(out.as_ref().is_ok_and(|hits| !hits.is_empty()));
                     outcomes[i] = Some(out);
+                    if let Some(most) = patience
+                        && found == self.cfg.providers.len().div_ceil(2)
+                    {
+                        let usual = started.elapsed().mul_f32(1.5).max(LEAST_PATIENCE);
+                        timer.as_mut().reset(started + usual.min(most));
+                    }
                 }
-                () = &mut timer, if self.cfg.patience.is_some() && !impatient => impatient = true,
+                () = &mut timer, if patience.is_some() && !impatient => impatient = true,
             }
         }
+        let waited = started.elapsed();
 
         let mut failures = Vec::new();
         let mut ranked: Vec<(&'static str, Vec<RawHit>)> = Vec::new();
@@ -319,7 +332,7 @@ impl Router {
             match out {
                 Some(Ok(hits)) => ranked.push((name, hits)),
                 Some(Err(e)) => failures.push((name.to_string(), e.to_string())),
-                None => failures.push((name.to_string(), format!("no answer within {patience:?}"))),
+                None => failures.push((name.to_string(), format!("no answer within {waited:.1?}"))),
             }
         }
         SearchOutcome { results: fuse(&ranked, self.cfg.limit), failures }

@@ -25,6 +25,17 @@ use crate::sources;
 /// second separates the slow from the ordinary without doubling every run.
 const SPARE_AFTER: Duration = Duration::from_secs(1);
 
+/// The longest wait for a site's turn before trying another source instead.
+const QUEUE_AT_MOST: Duration = Duration::from_secs(2);
+
+/// Why a source gave nothing.
+enum Miss {
+    /// Its site is owed a pause first.
+    Queued,
+    /// The stage it was lost at, and the reason.
+    Failed(&'static str, String),
+}
+
 /// A configured pipeline: fetcher, providers, extractor and slimmer.
 #[derive(Debug, Clone)]
 pub struct Pipeline {
@@ -99,13 +110,22 @@ impl Pipeline {
 
     /// Read down a ranked list until `want` pages have yielded something.
     async fn collect(&self, urls: &[&str], want: usize) -> (Vec<Article>, Vec<(String, String)>) {
-        let mut candidates = urls.iter().take(want.saturating_mul(2)).enumerate();
-        let start = |(rank, url): (usize, &&str)| {
-            let url = url.to_string();
-            async move { (rank, self.read_one(&url).await) }
+        let patience = self.router.patience();
+        // A page whose site wants fifteen seconds between requests loses its
+        // place to the next result, and is only waited for if those run out.
+        let prompt = match patience {
+            Some(_) => self.fetcher().unless_queued(QUEUE_AT_MOST),
+            None => self.fetcher().clone(),
         };
-        let mut pending: FuturesUnordered<_> = candidates.by_ref().take(want).map(start).collect();
-        let mut waiting: Vec<usize> = (0..pending.len()).collect();
+        let start = |rank: usize, fetcher: &Fetcher| {
+            let (url, fetcher) = (urls[rank].to_string(), fetcher.clone());
+            async move { (rank, self.read_one(&fetcher, &url).await) }
+        };
+        let mut candidates = 0..urls.len().min(want.saturating_mul(2));
+        let mut waiting: Vec<usize> = candidates.by_ref().take(want).collect();
+        let mut pending: FuturesUnordered<_> =
+            waiting.iter().map(|&rank| start(rank, &prompt)).collect();
+        let mut queued: Vec<usize> = Vec::new();
         let mut done: Vec<(usize, Article)> = Vec::new();
         let mut failures = Vec::new();
 
@@ -113,13 +133,13 @@ impl Pipeline {
         tokio::pin!(spare_timer);
         let mut spares_started = false;
 
-        // The rest may be a minute away: a host asking for thirty seconds
-        // between requests is owed them, but the caller need not sit through it.
-        let patience = self.router.patience();
+        // Fewer will do as time goes on: half once patience runs out, and any
+        // at all after three times as long.
+        let started = tokio::time::Instant::now();
         let patience_timer = tokio::time::sleep(patience.unwrap_or_default());
         tokio::pin!(patience_timer);
-        let mut impatient = false;
-        while done.len() < want && !(impatient && done.len() >= want.div_ceil(2)) {
+        let mut enough = want;
+        while done.len() < enough {
             let more = tokio::select! {
                 next = pending.next() => {
                     let Some((rank, result)) = next else { break };
@@ -129,7 +149,11 @@ impl Pipeline {
                             done.push((rank, article));
                             0
                         }
-                        Err((stage, why)) => {
+                        Err(Miss::Queued) => {
+                            queued.push(rank);
+                            1
+                        }
+                        Err(Miss::Failed(stage, why)) => {
                             failures.push((format!("{stage}:{}", urls[rank]), why));
                             1
                         }
@@ -139,31 +163,42 @@ impl Pipeline {
                     spares_started = true;
                     pending.len()
                 }
-                () = &mut patience_timer, if patience.is_some() && !impatient => {
-                    impatient = true;
+                () = &mut patience_timer, if patience.is_some() && enough > 1 => {
+                    let half = want.div_ceil(2);
+                    enough = if enough > half { half } else { 1 };
+                    patience_timer.as_mut().reset(started + patience.unwrap_or_default() * 3);
                     0
                 }
             };
-            for candidate in candidates.by_ref().take(more) {
-                waiting.push(candidate.0);
-                pending.push(start(candidate));
+            for rank in candidates.by_ref().take(more) {
+                waiting.push(rank);
+                pending.push(start(rank, &prompt));
+            }
+            if candidates.is_empty() && done.len() + pending.len() < want {
+                queued.sort_unstable();
+                for rank in queued.drain(..) {
+                    waiting.push(rank);
+                    pending.push(start(rank, self.fetcher()));
+                }
             }
         }
-        failures.extend(waiting.iter().map(|rank| {
-            (
-                format!("fetch:{}", urls[*rank]),
-                "dropped: still waiting when enough sources had answered".into(),
-            )
-        }));
+        for (ranks, why) in [
+            (waiting, "dropped: still waiting when enough sources had answered"),
+            (queued, "dropped: its site asks for time between requests"),
+        ] {
+            failures.extend(ranks.iter().map(|r| (format!("fetch:{}", urls[*r]), why.to_string())));
+        }
         // Whichever answered first, the best-ranked source still leads.
         done.sort_by_key(|(rank, _)| *rank);
         (done.into_iter().map(|(_, article)| article).collect(), failures)
     }
 
     /// Fetch and extract one page, or say which stage it was lost at.
-    async fn read_one(&self, url: &str) -> std::result::Result<Article, (&'static str, String)> {
-        let page =
-            sources::read(self.fetcher(), url).await.map_err(|e| ("fetch", e.to_string()))?;
+    async fn read_one(&self, fetcher: &Fetcher, url: &str) -> std::result::Result<Article, Miss> {
+        let page = sources::read(fetcher, url).await.map_err(|e| match e {
+            Error::Queued { .. } => Miss::Queued,
+            e => Miss::Failed("fetch", e.to_string()),
+        })?;
         let opts = self.extract.clone();
         // Extraction is pure CPU, and the other downloads share this task.
         let extracted = tokio::task::spawn_blocking(move || {
@@ -173,11 +208,11 @@ impl Pipeline {
             Ok(result) => result,
             Err(e) => Err(Error::Parse(e.to_string())),
         }
-        .map_err(|e| ("extract", e.to_string()))?;
+        .map_err(|e| Miss::Failed("extract", e.to_string()))?;
         // A page that yielded nothing usable is a failure, not an empty
         // source: keeping it would only dilute the ranking.
         if article.units.is_empty() {
-            return Err(("extract", "no content extracted".into()));
+            return Err(Miss::Failed("extract", "no content extracted".into()));
         }
         Ok(article)
     }
@@ -187,8 +222,8 @@ impl Pipeline {
     /// `max_sources` is how many usable pages to collect. One that fails is
     /// replaced by the next result, and one that is slow has a spare started
     /// beside it, so up to twice that many pages may be requested. Half of
-    /// them will do once [`SearchConfig::patience`] runs out. Whatever is still
-    /// in flight then is dropped and listed in [`Research::failures`].
+    /// them will do once [`SearchConfig::patience`] runs out, and one after three
+    /// times that. Whatever is still in flight then is dropped and listed in [`Research::failures`].
     pub async fn research(&self, query: &str, max_sources: usize) -> Research {
         let outcome = self.search(query).await;
         let mut failures: Vec<(String, String)> =
