@@ -747,6 +747,19 @@ rebinding as well -- there is no second lookup in between to disagree with
 the first. A name that resolves to a mix keeps its public addresses; one
 with nowhere public to go fails to resolve.
 
+The headless-Chrome fallback is held to the same rule. Chrome follows its own
+redirects, runs scripts that make requests and resolves names for itself, so it
+is started with a small proxy inside this process as its only way out, and every
+connection is checked there.
+
+**Through a proxy, only part of this applies.** A proxy resolves names on its own
+side, so addresses and names like `localhost` are still refused but a public
+name that resolves inward is not noticed: what it can reach is up to the proxy.
+Looking the name up here first would send your DNS queries past the proxy, which
+for some is the reason to use one. The proxy's own host is exempt from the check,
+so `localhost` works as a proxy, and is refused as a page to fetch. Rendering is
+turned off while a proxy is set, because Chrome would connect without it.
+
 **The headless-Chrome fallback keeps its sandbox.** It renders JavaScript from
 pages you have no reason to trust, so the Chrome sandbox stays on. Set
 `RUSTAI_CHROME_NO_SANDBOX=1` only where the kernel refuses it anyway — root

@@ -68,7 +68,9 @@ impl Server {
 fn handle(mut stream: TcpStream, seen: &Mutex<Vec<String>>) -> std::io::Result<()> {
     let mut line = String::new();
     BufReader::new(stream.try_clone()?).read_line(&mut line)?;
-    let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+    let target = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+    // As a proxy, it is sent the whole URL and answers for every host.
+    let path = target.strip_prefix("http://public.example").unwrap_or(&target).to_string();
     seen.lock().expect("lock").push(path.clone());
 
     let response = match path.as_str() {
@@ -175,20 +177,40 @@ async fn the_same_target_is_fetched_once_robots_is_switched_off() {
     assert!(!server.asked_for("/robots.txt"), "robots.txt read despite being off");
 }
 
+/// The guard is on, and the server stands in for the web by being the proxy:
+/// `public.example` is never resolved, so the first hop needs no exemption.
+fn through_proxy(server: &Server, host: &str) -> Fetcher {
+    let port = server.base.rsplit(':').next().expect("port");
+    Fetcher::with_config(FetchConfig {
+        proxies: vec![format!("http://{host}:{port}")],
+        respect_robots: false,
+        per_host_delay: std::time::Duration::ZERO,
+        retries: 0,
+        ..Default::default()
+    })
+    .expect("fetcher")
+}
+
 #[tokio::test]
 async fn a_redirect_into_an_internal_address_is_refused() {
     let server = Server::start();
-    // `allow_private_hosts` is what let the test reach 127.0.0.1 at all, so
-    // the guard has to be on for this one -- which means the first hop is
-    // refused too. What matters is that neither request leaves.
-    let strict = Fetcher::with_config(FetchConfig {
-        respect_robots: false,
-        per_host_delay: std::time::Duration::ZERO,
-        ..Default::default()
-    })
-    .expect("fetcher");
+    let fetcher = through_proxy(&server, "127.0.0.1");
 
-    let err = strict.fetch(&server.url("/to-metadata")).await.expect_err("refused");
-    assert!(matches!(err, Error::InvalidUrl(_)), "got {err:?}");
-    assert!(server.seen().is_empty(), "a request escaped: {:?}", server.seen());
+    let err = fetcher.fetch("http://public.example/to-metadata").await.expect_err("refused");
+    assert!(matches!(&err, Error::InvalidUrl(u) if u.contains("169.254.169.254")), "got {err:?}");
+    // The first hop was made and the second was not.
+    assert_eq!(server.seen(), ["/to-metadata"]);
+}
+
+#[tokio::test]
+async fn a_proxy_on_localhost_works_without_opening_localhost() {
+    let server = Server::start();
+    let fetcher = through_proxy(&server, "localhost");
+
+    let page = fetcher.fetch("http://public.example/final").await.expect("through the proxy");
+    assert!(page.body.contains("destination article"));
+
+    let direct = server.url("/final").replace("127.0.0.1", "localhost");
+    assert!(matches!(fetcher.fetch(&direct).await, Err(Error::InvalidUrl(_))));
+    assert_eq!(server.seen(), ["/final"]);
 }

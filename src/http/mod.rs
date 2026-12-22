@@ -17,9 +17,11 @@ pub mod robots;
 
 #[cfg(feature = "browser")]
 pub mod browser;
+#[cfg(feature = "browser")]
+mod gate;
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -282,7 +284,10 @@ impl Fetcher {
             // Literal addresses are already refused by `Fetcher::guard`; this
             // is the same judgement applied to what a hostname resolves to.
             if !cfg.allow_private_hosts {
-                builder = builder.dns_resolver(Arc::new(PublicOnlyDns(GaiResolver::new())));
+                builder = builder.dns_resolver(Arc::new(PublicOnlyDns {
+                    inner: GaiResolver::new(),
+                    proxies: proxy_hosts(&cfg.proxies),
+                }));
             }
 
             builder = match &jar {
@@ -384,7 +389,14 @@ impl Fetcher {
     /// in [`Fetcher::fetch_inner`], which reaches the network through
     /// [`Fetcher::get_with_retry`] without passing [`normalize`] again.
     fn guard(&self, url: &Url) -> Result<()> {
-        if !self.cfg.allow_private_hosts && is_internal(url) {
+        if self.cfg.allow_private_hosts {
+            return Ok(());
+        }
+        // A proxy's own name is let through the resolver, so it must not also
+        // be a way to fetch from the machine the proxy runs on.
+        let is_proxy =
+            url.host_str().is_some_and(|h| proxy_hosts(&self.cfg.proxies).iter().any(|p| p == h));
+        if is_internal(url) || is_proxy {
             return Err(Error::InvalidUrl(format!("{url} is an internal address")));
         }
         Ok(())
@@ -638,7 +650,12 @@ impl Fetcher {
     #[cfg(feature = "browser")]
     async fn render(&self, url: &Url) -> Result<String> {
         self.guard(url)?;
-        browser::render(url.as_str(), self.cfg.timeout).await
+        // Chrome would connect directly, showing the site the address the proxy
+        // was there to hide.
+        if !proxy_hosts(&self.cfg.proxies).is_empty() {
+            return Err(Error::Browser("rendering is not available through a proxy".into()));
+        }
+        browser::render(url.as_str(), self.cfg.timeout, self.cfg.allow_private_hosts).await
     }
 
     #[cfg(not(feature = "browser"))]
@@ -787,6 +804,17 @@ enum Hop {
     Redirect(Url),
 }
 
+/// The IPv4 address an IPv6 one is a wrapper for, if it is.
+fn embedded_v4(ip: &Ipv6Addr) -> Option<Ipv4Addr> {
+    let s = ip.segments();
+    let join = |hi: u16, lo: u16| Ipv4Addr::from((u32::from(hi) << 16) | u32::from(lo));
+    match s {
+        [0x2002, hi, lo, ..] => Some(join(hi, lo)), // 6to4
+        [0x64, 0xff9b, 0, 0, 0, 0, hi, lo] => Some(join(hi, lo)), // NAT64
+        _ => ip.to_ipv4(),                          // mapped, or the old compatible form
+    }
+}
+
 /// Whether an address is one only this machine or this network can reach.
 fn is_internal_ip(ip: &IpAddr) -> bool {
     match ip {
@@ -797,13 +825,20 @@ fn is_internal_ip(ip: &IpAddr) -> bool {
                 || ip.is_unspecified()
                 || ip.is_broadcast()
                 || ip.is_documentation()
+                || ip.is_multicast()
+                || ip.octets()[0] == 0 // "this network", which Linux dials as loopback
+                || ip.octets()[0] >= 240 // reserved
+                // Carrier-grade NAT, 100.64.0.0/10: Tailscale, and Alibaba
+                // Cloud's metadata service.
+                || (ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64)
         }
         IpAddr::V6(ip) => {
             ip.is_loopback()
                 || ip.is_unspecified()
                 || (ip.segments()[0] & 0xfe00) == 0xfc00 // unique local, fc00::/7
                 || (ip.segments()[0] & 0xffc0) == 0xfe80 // link-local, fe80::/10
-                || ip.to_ipv4_mapped().is_some_and(|v4| is_internal_ip(&IpAddr::V4(v4)))
+                || ip.is_multicast()
+                || embedded_v4(ip).is_some_and(|v4| is_internal_ip(&IpAddr::V4(v4)))
         }
     }
 }
@@ -842,12 +877,38 @@ fn is_internal(url: &Url) -> bool {
 ///
 /// Generic over the inner resolver so a test can supply the answers rather
 /// than depending on what the network says today.
-struct PublicOnlyDns<R>(R);
+struct PublicOnlyDns<R> {
+    inner: R,
+    /// Names the user chose to connect through, which may well be `localhost`.
+    proxies: Vec<String>,
+}
+
+/// The hosts of every proxy in use: those configured, and those the client
+/// picks up from the environment by itself.
+fn proxy_hosts(configured: &[String]) -> Vec<String> {
+    let from_env = ["ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY"]
+        .into_iter()
+        .flat_map(|name| [name.to_string(), name.to_ascii_lowercase()])
+        .filter_map(|name| std::env::var(name).ok());
+    configured
+        .iter()
+        .cloned()
+        .chain(from_env)
+        .filter_map(|proxy| {
+            // `localhost:8080` parses as a URL whose scheme is `localhost`.
+            let url = if proxy.contains("://") { proxy } else { format!("http://{proxy}") };
+            Some(Url::parse(&url).ok()?.host_str()?.to_ascii_lowercase())
+        })
+        .collect()
+}
 
 impl<R: Resolve + 'static> Resolve for PublicOnlyDns<R> {
     fn resolve(&self, name: Name) -> Resolving {
         let host = name.as_str().to_string();
-        let inner = self.0.resolve(name);
+        let inner = self.inner.resolve(name);
+        if self.proxies.contains(&host.to_ascii_lowercase()) {
+            return inner;
+        }
         Box::pin(async move {
             let kept: Vec<SocketAddr> =
                 inner.await?.filter(|addr| !is_internal_ip(&addr.ip())).collect();
@@ -1255,6 +1316,10 @@ mod tests {
         }
     }
 
+    fn guarded(answers: Vec<SocketAddr>) -> PublicOnlyDns<Fixed> {
+        PublicOnlyDns { inner: Fixed(answers), proxies: vec!["proxy.lan".into()] }
+    }
+
     fn addr(s: &str) -> SocketAddr {
         s.parse().expect("socket addr")
     }
@@ -1263,7 +1328,7 @@ mod tests {
     async fn resolving_drops_internal_addresses() {
         // The rebinding case: a name that looks public and answers otherwise.
         // `is_internal` cannot see this, because the URL says nothing wrong.
-        let only_internal = PublicOnlyDns(Fixed(vec![addr("127.0.0.1:80")]));
+        let only_internal = guarded(vec![addr("127.0.0.1:80")]);
         assert!(
             only_internal.resolve(Name::from("rebind.test")).await.is_err(),
             "a name with nowhere public to go must not resolve"
@@ -1271,16 +1336,30 @@ mod tests {
 
         // A mixed answer keeps the public addresses and loses the rest, so one
         // poisoned record cannot redirect a connection inward.
-        let mixed = PublicOnlyDns(Fixed(vec![
+        let mixed = guarded(vec![
             addr("127.0.0.1:80"),
             addr("93.184.216.34:80"),
             addr("10.0.0.7:80"),
             addr("[::1]:80"),
             addr("[2606:4700::1]:80"),
-        ]));
+        ]);
         let kept: Vec<SocketAddr> =
             mixed.resolve(Name::from("mixed.test")).await.expect("resolves").collect();
         assert_eq!(kept, vec![addr("93.184.216.34:80"), addr("[2606:4700::1]:80")]);
+    }
+
+    #[tokio::test]
+    async fn only_the_proxy_itself_may_resolve_inward() {
+        let dns = guarded(vec![addr("127.0.0.1:80")]);
+        assert!(dns.resolve(Name::from("PROXY.lan")).await.is_ok());
+        assert!(dns.resolve(Name::from("evil.test")).await.is_err());
+    }
+
+    #[test]
+    fn proxy_hosts_are_read_from_every_accepted_form() {
+        let hosts = proxy_hosts(&["http://u:p@LocalHost:1".into(), "socks5://b.lan:2".into()]);
+        assert_eq!(hosts[..2], ["localhost", "b.lan"]);
+        assert_eq!(proxy_hosts(&["localhost:8080".into()])[0], "localhost");
     }
 
     #[test]
@@ -1300,13 +1379,28 @@ mod tests {
             "fd00::1",
             "::ffff:127.0.0.1",
             "::ffff:10.1.2.3",
+            "100.100.100.200",
+            "0.1.2.3",
+            "224.0.0.1",
+            "::127.0.0.1",
+            "64:ff9b::a9fe:a9fe",
+            "2002:7f00:1::",
         ];
         for ip in internal {
             let ip: IpAddr = ip.parse().expect(ip);
             assert!(is_internal_ip(&ip), "{ip} should be internal");
         }
 
-        let public = ["8.8.8.8", "93.184.216.34", "172.32.0.1", "2606:4700::1", "::ffff:8.8.8.8"];
+        let public = [
+            "8.8.8.8",
+            "100.63.0.1",
+            "100.128.0.1",
+            "64:ff9b::808:808",
+            "93.184.216.34",
+            "172.32.0.1",
+            "2606:4700::1",
+            "::ffff:8.8.8.8",
+        ];
         for ip in public {
             let ip: IpAddr = ip.parse().expect(ip);
             assert!(!is_internal_ip(&ip), "{ip} should be reachable");

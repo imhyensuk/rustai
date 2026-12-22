@@ -41,6 +41,13 @@ All notable changes to this project are documented here. The format follows
 - `slim` compared every candidate with everything already chosen on every
   round. Over five pages at 2,048 tokens it now takes about 25 ms, from 700.
 
+- **A proxy named `localhost` was blocked** by the DNS check added in 0.4.0, as
+  was any proxy whose name resolves to a private address.
+- A Chrome left behind by one program stopped every later one from rendering,
+  because they shared a profile. Each process has its own now. Call
+  `http::browser::shutdown` before exiting so that none is left behind.
+- Chrome's start-up options were passed with two sets of dashes and ignored, so
+  images were being downloaded for every rendered page.
 - **A redirect within one host waited out that host's delay again.** Since
   0.4.0 every `http://arxiv.org` link took fifteen seconds to reach its own
   `https` address.
@@ -53,6 +60,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Security
 
+- **The headless browser could reach internal addresses.** Only the first URL
+  was checked. Chrome then followed redirects, ran scripts and resolved names on
+  its own, none of which 0.4.0 looked at, though its notes implied otherwise.
+  Every connection it makes now goes through a checking proxy in this process.
+- **The headless browser ignored `proxies`,** so a rendered page saw the real
+  address. Rendering is refused while a proxy is configured, here or in the
+  environment, and the static page is used.
+- More address ranges count as internal: carrier-grade NAT (100.64.0.0/10,
+  which holds Alibaba Cloud's metadata service), 0.0.0.0/8, multicast, reserved
+  space, and IPv4 addresses wrapped in NAT64, 6to4 or IPv4-compatible IPv6.
 - `serde_json`, `url` and `cookie` are updated past five advisories published
   since 0.4.0. None is known to be reachable here: the `serde_json` stack
   overflow needs a feature this build leaves off, the `url` one needs a `blob:`

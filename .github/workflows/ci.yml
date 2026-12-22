@@ -50,8 +50,10 @@ jobs:
       # The PyO3 layer is behind a feature, so the default test build never
       # compiles it -- and clippy alone does not run its tests.
       - run: cargo test --features python
-      - name: build with the headless-browser fallback
-        run: cargo build --features browser
+      # Includes the proxy that confines Chrome. The one test that drives a
+      # real Chrome is ignored here: `cargo test --features browser -- --ignored`.
+      - name: test with the headless-browser fallback
+        run: cargo test --features browser
 
   msrv:
     name: minimum supported Rust version

@@ -32,7 +32,7 @@ nightly-simd = ["tl/simd"]
 impersonate = ["dep:wreq-util"]
 
 # Conditional headless-Chrome fallback for JS-gated pages.
-browser = ["dep:chromiumoxide"]
+browser = ["dep:chromiumoxide", "tokio/net", "tokio/io-util"]
 
 # PyO3 bindings. Enabled by maturin; off for plain `cargo build`.
 python = ["dep:pyo3"]
