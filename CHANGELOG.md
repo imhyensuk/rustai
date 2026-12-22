@@ -16,15 +16,22 @@ All notable changes to this project are documented here. The format follows
   looked up too. The page is used when the API has nothing, and `fetch` always
   returns the page itself. Over five scholarly questions, pages with more than
   500 characters went from 1.8 to 4.6 of the five asked for.
+- **`cache_dir` and `cache_ttl`** keep pages and search responses on disk, for an
+  hour unless told otherwise, so a repeated question makes no requests for what
+  it already has. Off by default, since the files record what was read. In Rust,
+  a `FetchConfig` literal without `..Default::default()` needs the new fields.
 
 ### Changed
 
 - `Article.url` for an arXiv paper is the HTML version it was read from.
-- The published limits of the arXiv and NCBI APIs are kept, unless
-  `respect_crawl_delay` is off.
+- The limits of the DuckDuckGo, arXiv, NCBI and Stack Exchange endpoints are
+  kept, across every client in a program, unless `respect_crawl_delay` is off.
 
 ### Fixed
 
+- **DuckDuckGo stopped answering after about ten quick searches.** Five go at
+  once and the rest three seconds apart, which it accepts. If it refuses anyway
+  the error says so, and it is left alone for the minute that takes to lift.
 - Three or more simultaneous requests to one host waited one delay between them
   and then went together, ignoring the `Crawl-delay` they were waiting for.
 

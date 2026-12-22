@@ -17,12 +17,13 @@ pub mod robots;
 
 #[cfg(feature = "browser")]
 pub mod browser;
+mod cache;
 #[cfg(feature = "browser")]
 mod gate;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
@@ -154,6 +155,15 @@ pub struct FetchConfig {
     /// metadata endpoint out loud. Turn it on to crawl your own development
     /// server.
     pub allow_private_hosts: bool,
+    /// Directory to keep fetched pages and search responses in, so that asking
+    /// again costs no request. `None`, the default, keeps nothing: the files
+    /// are a record of what was read.
+    ///
+    /// A page is kept for [`FetchConfig::cache_ttl`] whatever its own caching
+    /// headers say, and expired ones are deleted when a fetcher is built.
+    pub cache_dir: Option<std::path::PathBuf>,
+    /// How long a cached page is used for.
+    pub cache_ttl: Duration,
 }
 
 /// Hand-written rather than derived: [`FetchConfig::proxies`] can carry
@@ -173,6 +183,7 @@ impl std::fmt::Debug for FetchConfig {
             .field("proxies", &self.proxies.iter().map(|p| mask_proxy(p)).collect::<Vec<_>>())
             .field("cookie_file", &self.cookie_file)
             .field("allow_private_hosts", &self.allow_private_hosts)
+            .field("cache_dir", &self.cache_dir)
             .finish_non_exhaustive()
     }
 }
@@ -209,12 +220,14 @@ impl Default for FetchConfig {
             max_retry_after: Duration::from_secs(60),
             cookie_file: None,
             allow_private_hosts: false,
+            cache_dir: None,
+            cache_ttl: Duration::from_secs(3600),
         }
     }
 }
 
 /// A fetched document.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Page {
     /// URL as requested.
     pub url: String,
@@ -239,6 +252,7 @@ pub struct Fetcher {
     clients: Arc<Vec<wreq::Client>>,
     next_client: Arc<std::sync::atomic::AtomicUsize>,
     jar: Option<Arc<wreq::cookie::Jar>>,
+    cache: Option<cache::Cache>,
     /// Hosts this fetcher has touched. The cookie jar indexes by domain but
     /// does not expose that key, so a host-only cookie — which is most session
     /// cookies — cannot be attributed on the way back out without this.
@@ -322,7 +336,11 @@ impl Fetcher {
             cfg.proxies.iter().map(|p| build_one(Some(p))).collect::<Result<Vec<_>>>()?
         };
 
+        let cache =
+            cfg.cache_dir.as_ref().map(|dir| cache::Cache::open(dir, cfg.cache_ttl)).transpose()?;
+
         Ok(Fetcher {
+            cache,
             clients: Arc::new(clients),
             next_client: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             jar,
@@ -444,6 +462,32 @@ impl Fetcher {
         let parsed = normalize(url)?;
         // Early, so an internal target costs neither a permit nor a robots fetch.
         self.guard(&parsed)?;
+        let Some(cache) = self.cache.clone() else {
+            return self.fetch_fresh(parsed, check_robots).await;
+        };
+
+        // Everything that decides what comes back, or whether it may.
+        let key = format!(
+            "{parsed}\nrobots={check_robots} private={} browser={} language={}",
+            self.cfg.allow_private_hosts, self.cfg.browser_fallback, self.cfg.accept_language
+        );
+        let started = Instant::now();
+        let (store, wanted) = (cache.clone(), key.clone());
+        let hit = tokio::task::spawn_blocking(move || store.get(&wanted)).await;
+        if let Ok(Some(mut page)) = hit {
+            page.elapsed_ms = started.elapsed().as_millis() as u64;
+            return Ok(page);
+        }
+        let page = self.fetch_fresh(parsed, check_robots).await?;
+        // Only a plain 200: a 202 is how DuckDuckGo says to go away.
+        if page.status == 200 {
+            let copy = page.clone();
+            let _ = tokio::task::spawn_blocking(move || cache.put(&key, &copy)).await;
+        }
+        Ok(page)
+    }
+
+    async fn fetch_fresh(&self, parsed: Url, check_robots: bool) -> Result<Page> {
         let _permit = self.gate.acquire().await.map_err(|e| Error::Config(e.to_string()))?;
 
         let started = Instant::now();
@@ -615,11 +659,6 @@ impl Fetcher {
         parsed
     }
 
-    /// Leave a host alone for a while, because it asked.
-    pub(crate) async fn hold(&self, host: &str, wait: Duration) {
-        self.last_hit.lock().await.insert(host.to_string(), Instant::now() + wait);
-    }
-
     /// Space requests to one host apart, honouring `Crawl-delay` when larger.
     async fn pace(&self, url: &Url, crawl_delay: Option<f64>) {
         let host = url.host_str().unwrap_or_default().to_string();
@@ -632,13 +671,10 @@ impl Fetcher {
         {
             delay = delay.max(Duration::from_secs_f64(d.min(30.0)));
         }
-        // Limits published for an API rather than in a `robots.txt`.
-        if self.cfg.respect_crawl_delay {
-            delay = delay.max(match host.as_str() {
-                "eutils.ncbi.nlm.nih.gov" => Duration::from_millis(340), // three a second
-                "export.arxiv.org" => Duration::from_secs(3),
-                _ => Duration::ZERO,
-            });
+        if self.cfg.respect_crawl_delay
+            && let Some(limit) = Limit::of(&host)
+        {
+            limit.wait(&host).await;
         }
         if delay.is_zero() {
             return;
@@ -791,11 +827,19 @@ fn save_jar(jar: &wreq::cookie::Jar, hosts: &[String], path: &std::path::Path) -
     {
         let _ = std::fs::create_dir_all(parent);
     }
-    // Clearance and session cookies are credentials: on Unix the file is born
-    // 0600 rather than chmod'd afterwards, so it is never briefly world-readable.
-    // `mode` only applies to a file this call creates, hence the unlink first.
+    write_private(path, json.as_bytes())
+        .map_err(|e| Error::Config(format!("could not write {}: {e}", path.display())))?;
+    Ok(stored.len())
+}
+
+/// Write a file only its owner can read.
+///
+/// Cookies are credentials and a cache is a history. On Unix the file is born
+/// 0600 rather than chmod'd afterwards, so it is never briefly world-readable.
+/// `mode` only applies to a file this call creates, hence the unlink first.
+fn write_private(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
-    let written = {
+    {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let _ = std::fs::remove_file(path);
@@ -804,12 +848,64 @@ fn save_jar(jar: &wreq::cookie::Jar, hosts: &[String], path: &std::path::Path) -
             .create_new(true)
             .mode(0o600)
             .open(path)
-            .and_then(|mut f| f.write_all(json.as_bytes()))
-    };
+            .and_then(|mut f| f.write_all(contents))
+    }
     #[cfg(not(unix))]
-    let written = std::fs::write(path, &json);
-    written.map_err(|e| Error::Config(format!("could not write {}: {e}", path.display())))?;
-    Ok(stored.len())
+    std::fs::write(path, contents)
+}
+
+/// A rate a service is known to hold callers to, other than in `robots.txt`.
+///
+/// Counted for the whole program, not per [`Fetcher`]: the service counts by
+/// address, and code that builds a client per question would never wait.
+struct Limit {
+    every: Duration,
+    /// How many may go at once after a quiet spell.
+    burst: u32,
+}
+
+/// When each limited host will have caught up with what was sent to it.
+static CAUGHT_UP: LazyLock<std::sync::Mutex<HashMap<String, Instant>>> =
+    LazyLock::new(Default::default);
+
+impl Limit {
+    fn of(host: &str) -> Option<Self> {
+        let (millis, burst) = match host {
+            // Measured: the eleventh search in nine seconds got a challenge,
+            // which lifted after a minute. Twelve at this pace did not.
+            "html.duckduckgo.com" => (3000, 5),
+            // The rest are published.
+            "eutils.ncbi.nlm.nih.gov" => (340, 1),
+            "export.arxiv.org" => (3000, 1),
+            "api.stackexchange.com" => (34, 1),
+            _ => return None,
+        };
+        Some(Limit { every: Duration::from_millis(millis), burst })
+    }
+
+    fn slack(&self) -> Duration {
+        self.every * (self.burst - 1)
+    }
+
+    async fn wait(&self, host: &str) {
+        let wait = {
+            let mut hosts = CAUGHT_UP.lock().unwrap_or_else(|e| e.into_inner());
+            let now = Instant::now();
+            let caught_up = hosts.get(host).copied().unwrap_or(now).max(now);
+            hosts.insert(host.to_string(), caught_up + self.every);
+            caught_up.duration_since(now).saturating_sub(self.slack())
+        };
+        tokio::time::sleep(wait).await;
+    }
+}
+
+/// Send a limited host nothing for a while, because it asked.
+pub(crate) fn hold(host: &str, wait: Duration) {
+    let slack = Limit::of(host).map_or(Duration::ZERO, |l| l.slack());
+    let mut hosts = CAUGHT_UP.lock().unwrap_or_else(|e| e.into_inner());
+    let until = Instant::now() + wait + slack;
+    let entry = hosts.entry(host.to_string()).or_insert(until);
+    *entry = until.max(*entry);
 }
 
 /// What one request produced: the page, or a redirect still to follow.
@@ -1305,6 +1401,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_limit_allows_a_burst_and_then_a_rate() {
+        // Hosts of its own: the count is shared by the whole program.
+        let limit = Limit { every: Duration::from_millis(150), burst: 3 };
+        let start = Instant::now();
+        for _ in 0..3 {
+            limit.wait("burst.test").await;
+        }
+        assert!(start.elapsed() < limit.every, "the burst was made to wait");
+        limit.wait("burst.test").await;
+        limit.wait("burst.test").await;
+        assert!(start.elapsed() >= limit.every * 2, "the rate was not kept");
+        assert!(Limit::of("example.com").is_none());
+
+        hold("held.test", Duration::from_millis(300));
+        let start = Instant::now();
+        Limit { every: Duration::from_millis(1), burst: 1 }.wait("held.test").await;
+        assert!(start.elapsed() >= Duration::from_millis(300), "a hold was cut short");
+    }
+
+    #[tokio::test]
     async fn concurrent_requests_to_one_host_take_turns() {
         let delay = Duration::from_millis(200);
         let f = Fetcher::with_config(FetchConfig { per_host_delay: delay, ..Default::default() })
@@ -1321,11 +1437,6 @@ mod tests {
         for (i, at) in turns.iter().enumerate() {
             assert!(*at >= delay * i as u32, "request {i} went at {at:?}");
         }
-
-        f.hold("a.dev", delay * 3).await;
-        let start = Instant::now();
-        f.pace(&url, None).await;
-        assert!(start.elapsed() >= delay * 3, "a hold was cut short");
     }
 
     #[test]

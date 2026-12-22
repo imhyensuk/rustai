@@ -14,10 +14,18 @@ use crate::text;
 
 const ENDPOINT: &str = "https://html.duckduckgo.com/html/";
 
+/// How long a refusal lasts, measured at 62 seconds.
+const COOL_DOWN: std::time::Duration = std::time::Duration::from_secs(65);
+
 /// Run a query and return hits in DuckDuckGo's own order.
 pub(crate) async fn search(fetcher: &Fetcher, query: &str, limit: usize) -> Result<Vec<RawHit>> {
     let q = utf8_percent_encode(query, NON_ALPHANUMERIC);
     let page = fetcher.fetch_api(&format!("{ENDPOINT}?q={q}")).await?;
+    // Its way of refusing: not an error, a success with a puzzle in it.
+    if page.status == 202 {
+        crate::http::hold("html.duckduckgo.com", COOL_DOWN);
+        return Err(Error::provider("duckduckgo", "too many searches; pausing for a minute"));
+    }
     let hits = parse(&page.body, limit);
     if hits.is_empty() {
         // An empty page here almost always means a challenge or a rate limit

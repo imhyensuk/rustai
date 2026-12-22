@@ -414,6 +414,18 @@ articles = client.read([h.url for h in hits[:5]])    # list[Article] — cleaned
 result = client.research("rust async runtime")       # the whole pipeline
 ```
 
+### Asking again without fetching again
+
+```python
+client = rustai.Client(cache_dir=".rustai-cache", cache_ttl=86400)
+```
+
+Pages and search responses are kept for `cache_ttl` seconds and reused by any
+later run that names the same directory. Failures are not kept. Nothing is
+written unless you ask, because the files are a record of what you searched for
+and read; they are readable only by you, and expired ones are deleted the next
+time a client opens the directory. Leave it off for questions about right now.
+
 ### Offline: clean HTML you already have
 
 No network, no client, nothing to configure:
@@ -582,6 +594,8 @@ Client(*,
     proxies: Sequence[str] | None = None,
     cookie_file: str | None = None,
     patience: float | None = 3.0,      # seconds stragglers get; None waits for all
+    cache_dir: str | None = None,      # keep pages here between runs; None keeps nothing
+    cache_ttl: float = 3600.0,         # seconds a kept page is reused for
     # extraction
     include_links: bool = True,
     include_images: bool = False,

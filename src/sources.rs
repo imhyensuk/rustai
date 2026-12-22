@@ -193,7 +193,7 @@ async fn stack(fetcher: &Fetcher, url: &str, site: &str, id: &str) -> Result<Pag
     let reply = parse_json(&fetcher.fetch_api(&api).await?.body)?;
     // Ignoring this gets an address banned.
     if let Some(seconds) = reply["backoff"].as_u64() {
-        fetcher.hold("api.stackexchange.com", Duration::from_secs(seconds)).await;
+        crate::http::hold("api.stackexchange.com", Duration::from_secs(seconds));
     }
     let (title, body) = render_question(&reply["items"][0])
         .ok_or_else(|| Error::provider("stackexchange", "no such question"))?;

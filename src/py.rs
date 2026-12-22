@@ -704,6 +704,14 @@ impl PyResearch {
 /// coverage matters more than time -- Crossref often needs longer than the
 /// default of 3, and several papers from arXiv arrive fifteen seconds apart.
 ///
+/// `cache_dir` keeps every page and search response in a directory for
+/// `cache_ttl` seconds, an hour by default, so a repeated question makes no
+/// requests -- worth having while developing, and for services that count
+/// them. Nothing is kept unless you name a directory: the files record what
+/// you searched for and read, and are readable only by you. A page is reused
+/// whatever its own caching headers say, so keep the time short for anything
+/// that changes, or use a client without a cache.
+///
 /// `respect_crawl_delay` is why a fetch sometimes stalls for a long time with
 /// nothing on the network. A site may publish a `Crawl-delay` in its
 /// `robots.txt` and this client honours it: arXiv asks for fifteen seconds
@@ -759,6 +767,8 @@ impl PyClient {
         max_results = None,
         limit = None,
         patience = 3.0,
+        cache_dir = None,
+        cache_ttl = 3600.0,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -788,6 +798,8 @@ impl PyClient {
         max_results: Option<usize>,
         limit: Option<usize>,
         patience: Option<f64>,
+        cache_dir: Option<String>,
+        cache_ttl: f64,
     ) -> PyResult<Self> {
         if !timeout.is_finite() || timeout <= 0.0 {
             return Err(PyValueError::new_err("timeout must be a positive number of seconds"));
@@ -796,6 +808,8 @@ impl PyClient {
             .map(std::time::Duration::try_from_secs_f64)
             .transpose()
             .map_err(|_| PyValueError::new_err("patience must be a number of seconds"))?;
+        let cache_ttl = std::time::Duration::try_from_secs_f64(cache_ttl)
+            .map_err(|_| PyValueError::new_err("cache_ttl must be a number of seconds"))?;
         if !(0.0..=1.0).contains(&diversity) {
             return Err(PyValueError::new_err("diversity must be between 0.0 and 1.0"));
         }
@@ -841,6 +855,8 @@ impl PyClient {
             allow_private_hosts,
             max_retry_after: std::time::Duration::from_secs_f64(max_retry_after.max(0.0)),
             cookie_file: cookie_file.map(std::path::PathBuf::from),
+            cache_dir: cache_dir.map(std::path::PathBuf::from),
+            cache_ttl,
             ..Default::default()
         };
         let summary = format!(
@@ -1270,6 +1286,8 @@ fn research(
         None,
         None,
         Some(3.0),
+        None,
+        3600.0,
     )?;
     client.research(py, query, max_sources)
 }

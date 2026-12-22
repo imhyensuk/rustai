@@ -214,3 +214,41 @@ async fn a_proxy_on_localhost_works_without_opening_localhost() {
     assert!(matches!(fetcher.fetch(&direct).await, Err(Error::InvalidUrl(_))));
     assert_eq!(server.seen(), ["/final"]);
 }
+
+#[tokio::test]
+async fn a_cached_page_makes_no_request_but_is_still_guarded() {
+    let server = Server::start();
+    let dir = std::env::temp_dir().join(format!("rustai-cached-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let config = |allow_private_hosts, respect_robots| FetchConfig {
+        allow_private_hosts,
+        respect_robots,
+        per_host_delay: std::time::Duration::ZERO,
+        retries: 0,
+        cache_dir: Some(dir.clone()),
+        ..Default::default()
+    };
+    let build = |cfg| Fetcher::with_config(cfg).expect("fetcher");
+
+    let first = build(config(true, false)).fetch(&server.url("/start")).await.expect("fetch");
+    let asked = server.seen().len();
+    // A new fetcher, as a second run of a program would have.
+    let again = build(config(true, false)).fetch(&server.url("/start")).await.expect("cached");
+    assert_eq!((&again.body, &again.final_url), (&first.body, &first.final_url));
+    assert_eq!(server.seen().len(), asked, "asked again: {:?}", server.seen());
+
+    // Being on disk does not make it available to a stricter client.
+    let strict = build(config(false, false)).fetch(&server.url("/start")).await;
+    assert!(matches!(strict, Err(Error::InvalidUrl(_))));
+    build(config(true, false)).fetch(&server.url("/disallowed")).await.expect("robots off");
+    let polite = build(config(true, true)).fetch(&server.url("/disallowed")).await;
+    assert!(matches!(polite, Err(Error::RobotsDenied(_))));
+
+    // A failure is not remembered.
+    let fetcher = build(config(true, false));
+    for _ in 0..2 {
+        assert!(fetcher.fetch(&server.url("/missing")).await.is_err());
+    }
+    assert_eq!(server.seen().iter().filter(|p| *p == "/missing").count(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}

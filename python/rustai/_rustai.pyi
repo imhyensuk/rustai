@@ -409,6 +409,14 @@ class Client:
     coverage matters more than time -- Crossref often needs longer than the
     default of 3, and several papers from arXiv arrive fifteen seconds apart.
 
+    `cache_dir` keeps every page and search response in a directory for
+    `cache_ttl` seconds, an hour by default, so a repeated question makes no
+    requests -- worth having while developing, and for services that count
+    them. Nothing is kept unless you name a directory: the files record what
+    you searched for and read, and are readable only by you. A page is reused
+    whatever its own caching headers say, so keep the time short for anything
+    that changes, or use a client without a cache.
+
     `respect_crawl_delay` is why a fetch sometimes stalls for a long time with
     nothing on the network. A site may publish a `Crawl-delay` in its
     `robots.txt` and this client honours it: arXiv asks for fifteen seconds
@@ -456,6 +464,8 @@ class Client:
         max_results: int | None = None,
         limit: int | None = None,
         patience: float | None = 3.0,
+        cache_dir: str | None = None,
+        cache_ttl: float = 3600.0,
     ) -> None:
         """Initialize self.  See help(type(self)) for accurate signature."""
         ...
