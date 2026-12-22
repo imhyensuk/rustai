@@ -122,7 +122,9 @@ jobs:
 
   crates:
     name: publish to crates.io
-    needs: [version]
+    # Not only `version`: when no macOS runner could be had, this published
+    # 0.5.0 straight away while PyPI waited over two hours for its last wheel.
+    needs: [version, wheels, sdist]
     runs-on: ubuntu-latest
     # A tag publishes. A manual dispatch rehearses the handshake and stops
     # short of uploading, because the alternative is finding out that the trust
