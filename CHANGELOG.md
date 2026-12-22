@@ -6,6 +6,25 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] — 2026-12-23
+
+Works as a tool inside an AI app, with nothing to write.
+
+### Added
+
+- **`rustai mcp`, an MCP server.** `uvx rustai mcp` gives LM Studio, Claude Code
+  and other MCP apps two tools: `research` answers a question from pages it
+  finds, and `read` returns the text of pages it is given. A reply stays within
+  its token budget, everything around the text included, and web text comes
+  marked as data rather than instructions. It is the `mcp` feature in Rust, off
+  by default, and is built into the wheels.
+- `Pipeline::with_providers` searches other providers over the same connections,
+  sharing the pauses each site is owed.
+
+### Fixed
+
+- The future returned by `Pipeline::read` is `Send`, so it can be spawned.
+
 ## [0.6.0] — 2026-12-23
 
 Reads the paper and the answers rather than the page in front of them, and

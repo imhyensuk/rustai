@@ -5,6 +5,23 @@ to the text that matters, and hand a small model a context window it can
 actually use — with no API key, no per-call billing, and no heavyweight Python
 crawler in the middle.
 
+**As a tool in your AI app.** With [uv](https://docs.astral.sh/uv/) installed,
+add this to the MCP settings of LM Studio, Claude Desktop, or any app that takes
+MCP servers:
+
+```json
+{
+  "mcpServers": {
+    "rustai": {"command": "uvx", "args": ["rustai", "mcp"]}
+  }
+}
+```
+
+or, in Claude Code, `claude mcp add rustai -- uvx rustai mcp`. That is a 5 MB
+download: no browser, no models, no account. [What the tools do](#in-an-ai-app).
+
+**As a library.**
+
 ```python
 import rustai
 
@@ -375,6 +392,37 @@ median of 409 tokens, each carrying its URL, title and heading path.
 
 ## Usage
 
+### In an AI app
+
+`rustai mcp` is an [MCP](https://modelcontextprotocol.io) server with two tools:
+
+| Tool | Takes | Returns |
+|---|---|---|
+| `research` | `question`, and optionally `scope` and `max_tokens` | the passages that answer it, from up to 5 pages, with their URLs |
+| `read` | 1 to 5 `urls`, and optionally `question` and `max_tokens` | the text of those pages, or only the parts about the question |
+
+`scope` is `web` (the default), `academic` for arXiv, OpenAlex, Crossref and
+Europe PMC, or `community` for Stack Overflow, Hacker News and GitHub. The last
+two search the open web as well.
+
+**A reply never exceeds its budget**: 2,048 tokens unless the call, or
+`rustai mcp --max-tokens N`, says otherwise, counted by the same estimate as
+everywhere else here and covering everything returned. The two tool descriptions
+cost about 310 tokens of every chat.
+
+On 20 questions, half in Korean, the 2,048 tokens held the answer for 19, in a
+median of 2.1 seconds. [How that was measured](https://github.com/imhyensuk/rustai/blob/main/benches/research_answers.md),
+and what it does not show.
+
+Web text is returned between delimiters no page can guess, under a line telling
+the model that it is data and not instructions. That lowers the risk described in
+[What comes back is untrusted](#what-comes-back-is-untrusted); it does not remove
+it. `robots.txt`, the pauses between requests and the refusal of internal
+addresses cannot be turned off from here.
+
+If you installed with pip instead, the command is `rustai` and the arguments are
+`["mcp"]`.
+
 ### One call
 
 ```python
@@ -698,6 +746,7 @@ Every stage is public and usable alone: `rustai_core::search::Router`,
 |---|---|---|
 | `impersonate` | ✅ | Chrome TLS/JA3 + HTTP/2 fingerprint emulation |
 | `python` | — | PyO3 bindings (enabled by maturin) |
+| `mcp` | — | the MCP server behind `rustai mcp`; on in the PyPI wheels |
 | `browser` | — | headless-Chrome fallback via `chromiumoxide` |
 | `nightly-simd` | — | SIMD tokenisation inside `tl`; **requires a nightly toolchain** |
 
