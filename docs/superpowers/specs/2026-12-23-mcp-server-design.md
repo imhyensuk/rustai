@@ -201,7 +201,8 @@ AI 앱 ──stdin/stdout──▶ rustai mcp (python/rustai/_cli.py)
 **지킬 규칙**
 
 - stdout에는 MCP 메시지만 쓴다. 로그와 오류는 stderr로 보낸다.
-- 앱이 연결을 끊거나 Ctrl-C를 누르면 바로 끝난다. Python에서 Rust를 실행하는 동안에는
+- 앱이 연결을 끊거나 Ctrl-C를 누르면 바로 끝난다. 호출이 진행 중일 때 연결이 끊기면
+  답을 최대 5초 기다린 뒤 끝난다(`rmcp`의 동작). Python에서 Rust를 실행하는 동안에는
   Ctrl-C가 저절로 처리되지 않으므로 명시적으로 처리한다.
 - 여러 호출이 동시에 와도 된다.
 

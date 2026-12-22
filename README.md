@@ -410,8 +410,8 @@ two search the open web as well.
 everywhere else here and covering everything returned. The two tool descriptions
 cost about 310 tokens of every chat.
 
-On 20 questions, half in Korean, the 2,048 tokens held the answer for 19, in a
-median of 2.1 seconds. [How that was measured](https://github.com/imhyensuk/rustai/blob/main/benches/research_answers.md),
+On 20 questions, half in Korean, the 2,048 tokens held the answer for 19 in one
+run and 20 in another, in a median of about 2 seconds. [How that was measured](https://github.com/imhyensuk/rustai/blob/main/benches/research_answers.md),
 and what it does not show.
 
 Page text is returned between delimiters no page can guess, under a line telling
