@@ -291,15 +291,17 @@ async fn within<T>(
         .unwrap_or_else(|_| Err(format!("timed out after {limit:?}")))
 }
 
-/// A pipeline failure as a page and a reason that does not repeat its address.
+/// A pipeline failure as a page, or a provider, and a reason with no address in it.
 fn readable((stage, why): (String, String)) -> (String, String) {
     let what = match stage.split_once(':') {
         Some(("search", provider)) => format!("search on {provider}"),
         Some((_, url)) => url.to_string(),
         None => stage,
     };
-    let why = why.replace(&format!(" for {what}"), "");
-    (what, why)
+    let Some((before, address)) = why.split_once(" for http") else { return (what, why) };
+    let end = address.find(char::is_whitespace).unwrap_or(address.len());
+    let colon = if address[..end].ends_with(':') { ":" } else { "" };
+    (what, format!("{before}{colon}{}", &address[end..]))
 }
 
 /// The first few failures as a sentence, or nothing if there were none.
@@ -578,6 +580,16 @@ mod tests {
         let err = within(std::time::Duration::from_millis(10), never).await.unwrap_err();
         assert!(err.contains("timed out"), "{err}");
         assert_eq!(CALL_LIMIT.as_secs(), 45);
+    }
+
+    #[test]
+    fn a_reason_does_not_spend_its_length_on_an_address() {
+        let reason = |stage: &str, why: &str| readable((stage.into(), why.into())).1;
+        let api = "http 429 for https://api.openalex.org/works?search=a%20b";
+        assert_eq!(reason("search:openalex", api), "http 429");
+        let network = "network error for https://e.com/a: connection refused";
+        assert_eq!(reason("fetch:https://e.com/a", network), "network error: connection refused");
+        assert_eq!(reason("search:x", "no answer for now"), "no answer for now");
     }
 
     #[test]

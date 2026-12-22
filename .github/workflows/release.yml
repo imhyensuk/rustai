@@ -70,6 +70,11 @@ jobs:
             elif command -v apt-get >/dev/null; then
               apt-get update && apt-get install -y cmake perl g++ clang libclang-dev
             fi
+      # A small download is a reason to choose this, so growing past six
+      # megabytes should be a decision and not something noticed afterwards.
+      - name: wheel is at most 6 MB
+        run: |
+          python -c "import pathlib, sys; big = [(w.name, w.stat().st_size) for w in pathlib.Path('dist').glob('*.whl') if w.stat().st_size > 6 * 1024 * 1024]; sys.exit(f'too big: {big}' if big else 0)"
       - uses: actions/upload-artifact@v4
         with:
           name: wheel-${{ matrix.platform.os }}-${{ matrix.platform.target }}

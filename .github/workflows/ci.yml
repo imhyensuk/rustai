@@ -33,6 +33,9 @@ jobs:
       - run: cargo clippy --all-targets --no-default-features -- -D warnings
       - run: cargo clippy --all-targets --features browser -- -D warnings
       - run: cargo clippy --all-targets --features python -- -D warnings
+      - run: cargo clippy --all-targets --features mcp -- -D warnings
+      # What the wheels are built with.
+      - run: cargo clippy --all-targets --features python,mcp -- -D warnings
 
   test:
     name: cargo test (${{ matrix.os }})
@@ -50,6 +53,7 @@ jobs:
       # The PyO3 layer is behind a feature, so the default test build never
       # compiles it -- and clippy alone does not run its tests.
       - run: cargo test --features python
+      - run: cargo test --features mcp
       # Includes the proxy that confines Chrome. The one test that drives a
       # real Chrome is ignored here: `cargo test --features browser -- --ignored`.
       - name: test with the headless-browser fallback
@@ -63,6 +67,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.98.0
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --all-targets
+      - run: cargo check --all-targets --features mcp
 
   python:
     name: pytest (${{ matrix.os }}, py${{ matrix.python }})
