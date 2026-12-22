@@ -101,7 +101,7 @@ def test_nobody_on_the_other_end_is_not_an_error():
 
 
 def test_help_shows_how_to_add_it_to_an_app():
-    for args in [("--help",), ("mcp", "--help")]:
+    for args in [(), ("--help",), ("mcp", "--help")]:
         done = run(*args)
         assert done.returncode == 0 and "mcpServers" in done.stdout
 
@@ -109,4 +109,3 @@ def test_help_shows_how_to_add_it_to_an_app():
 def test_version_and_bad_options():
     assert run("--version").stdout.split() == ["rustai", rustai.__version__]
     assert run("mcp", "--max-tokens", "abc").returncode == 2
-    assert run().returncode == 2

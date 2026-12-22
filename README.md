@@ -414,7 +414,7 @@ On 20 questions, half in Korean, the 2,048 tokens held the answer for 19, in a
 median of 2.1 seconds. [How that was measured](https://github.com/imhyensuk/rustai/blob/main/benches/research_answers.md),
 and what it does not show.
 
-Web text is returned between delimiters no page can guess, under a line telling
+Page text is returned between delimiters no page can guess, under a line telling
 the model that it is data and not instructions. That lowers the risk described in
 [What comes back is untrusted](#what-comes-back-is-untrusted); it does not remove
 it. `robots.txt`, the pauses between requests and the refusal of internal

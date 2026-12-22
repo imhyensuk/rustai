@@ -18,7 +18,7 @@ use rmcp::service::{RequestContext, RoleServer, ServerInitializeError, ServiceEx
 use serde_json::{Value, json};
 
 use crate::error::{Error, Result};
-use crate::parse::{Article, UnitKind};
+use crate::parse::{Article, Unit, UnitKind};
 use crate::pipeline::Pipeline;
 use crate::rank::{SlimConfig, slim};
 use crate::search::{Provider, SearchConfig, canonical_key};
@@ -258,18 +258,29 @@ fn budget_arg(args: &Value) -> Option<usize> {
 }
 
 fn urls_arg(args: &Value) -> Vec<String> {
-    let strings = |list: &Vec<Value>| -> Vec<String> {
-        list.iter().filter_map(Value::as_str).map(|u| u.trim().to_string()).collect()
+    let listed = |list: &[Value]| -> Vec<String> {
+        list.iter().filter_map(Value::as_str).map(address).collect()
     };
     match &args["urls"] {
-        Value::Array(list) => strings(list),
-        Value::String(one) => match serde_json::from_str(one) {
-            Ok(Value::Array(list)) => strings(&list),
-            _ if one.trim().is_empty() => Vec::new(),
-            _ => vec![one.trim().to_string()],
+        Value::Array(list) => listed(list),
+        Value::String(text) => match serde_json::from_str(text) {
+            Ok(Value::Array(list)) => listed(&list),
+            // Commas are legal in an address, so only one before another counts.
+            _ => text
+                .replace(",http", " http")
+                .split_whitespace()
+                .map(|url| address(url.trim_end_matches(',')))
+                .collect(),
         },
         _ => Vec::new(),
     }
+}
+
+/// `example.com/page` as the address it is short for.
+fn address(url: &str) -> String {
+    let url = url.trim();
+    let host = url.split('/').next().unwrap_or_default();
+    if host.contains('.') && !host.contains(':') { format!("https://{url}") } else { url.into() }
 }
 
 fn scope_arg(args: &Value) -> std::result::Result<Scope, String> {
@@ -298,10 +309,21 @@ fn readable((stage, why): (String, String)) -> (String, String) {
         Some((_, url)) => url.to_string(),
         None => stage,
     };
-    let Some((before, address)) = why.split_once(" for http") else { return (what, why) };
-    let end = address.find(char::is_whitespace).unwrap_or(address.len());
-    let colon = if address[..end].ends_with(':') { ":" } else { "" };
-    (what, format!("{before}{colon}{}", &address[end..]))
+    let mut words: Vec<String> = Vec::new();
+    for word in why.split_whitespace() {
+        if !word.starts_with("http://") && !word.starts_with("https://") {
+            words.push(word.to_string());
+            continue;
+        }
+        words.pop_if(|last| last == "for");
+        if let Some(last) = words.last_mut()
+            && word.ends_with(':')
+            && !last.ends_with(':')
+        {
+            last.push(':');
+        }
+    }
+    (what, words.join(" ").trim_end_matches(':').to_string())
 }
 
 /// The first few failures as a sentence, or nothing if there were none.
@@ -400,16 +422,78 @@ fn shorten(text: &str) -> String {
     }
 }
 
-/// The longest start of `text` that fits, ending between words if it can.
+/// Where to end the longest start of `text` that fits: after a line, a
+/// sentence or a word, whichever of those comes last enough to be worth it.
+fn end_within(text: &str, budget: usize) -> usize {
+    // No token is estimated at more than five bytes, so nothing past this
+    // could fit, and a long page is not measured again for each piece of it.
+    let text = &text[..text.floor_char_boundary(budget.saturating_mul(5))];
+    let ends: Vec<usize> = text.char_indices().map(|(i, c)| i + c.len_utf8()).collect();
+    let fits = ends.partition_point(|&end| estimate_tokens(&text[..end]) <= budget);
+    let Some(&end) = fits.checked_sub(1).and_then(|last| ends.get(last)) else { return 0 };
+    // Only in the last quarter: text without spaces may have had its last one
+    // at the very beginning.
+    let from = text[..end].floor_char_boundary(end * 3 / 4);
+    let tail = &text[from..end];
+    let after = |pattern: &str| tail.rfind(pattern).map(|i| from + i + pattern.len());
+    after("\n")
+        .or_else(|| [". ", "? ", "! ", "。"].into_iter().filter_map(after).max())
+        .or_else(|| after(" "))
+        .unwrap_or(end)
+}
+
+/// The longest start of `text` that fits, marked as cut if it was.
 fn cut(text: &str, budget: usize) -> String {
-    if estimate_tokens(text) <= budget {
-        return text.to_string();
+    match (estimate_tokens(text) <= budget, budget.checked_sub(1)) {
+        (true, _) => text.to_string(),
+        (false, None) => String::new(),
+        (false, Some(room)) => format!("{}…", text[..end_within(text, room)].trim_end()),
     }
-    let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
-    let fits = ends.partition_point(|&end| estimate_tokens(&text[..end]) < budget);
-    let kept = &text[..ends[fits.saturating_sub(1)]];
-    let kept = kept.rsplit_once(char::is_whitespace).map_or(kept, |(whole_words, _)| whole_words);
-    if budget == 0 { String::new() } else { format!("{kept}…") }
+}
+
+/// `article` with every block over half of `budget` in pieces.
+///
+/// Ranking takes a block whole or leaves it, so the one paragraph or table
+/// holding the answer would be left out for its size.
+fn in_pieces(article: &Article, budget: usize) -> Article {
+    let limit = (budget / 4).max(32);
+    let mut units = Vec::with_capacity(article.units.len());
+    for unit in &article.units {
+        if unit.tokens <= budget / 2 || unit.kind == UnitKind::Heading {
+            units.push(unit.clone());
+            continue;
+        }
+        // Rows mean little without the names of their columns, and code is
+        // only code inside its fence.
+        let lines =
+            |n: usize| unit.markdown.match_indices('\n').nth(n - 1).map_or(0, |(i, _)| i + 1);
+        let (head, foot) = match unit.kind {
+            UnitKind::Table => (&unit.markdown[..lines(2)], ""),
+            UnitKind::Code if unit.markdown.ends_with("\n```") => {
+                (&unit.markdown[..lines(1)], "\n```")
+            }
+            _ => ("", ""),
+        };
+        let around = estimate_tokens(head) + estimate_tokens(foot);
+        let (head, foot) = if around > limit / 2 { ("", "") } else { (head, foot) };
+        let room = limit.saturating_sub(estimate_tokens(head) + estimate_tokens(foot));
+        let mut rest = &unit.markdown[head.len()..unit.markdown.len() - foot.len()];
+        while !rest.trim().is_empty() {
+            let (piece, after) = rest.split_at(end_within(rest, room).max(1));
+            let markdown = format!("{head}{}{foot}", piece.trim_end());
+            units.push(Unit {
+                text: piece.trim().to_string(),
+                tokens: estimate_tokens(&markdown),
+                markdown,
+                ..unit.clone()
+            });
+            rest = after;
+        }
+    }
+    for (position, unit) in units.iter_mut().enumerate() {
+        unit.position = position;
+    }
+    Article { units, ..article.clone() }
 }
 
 /// Each article from its start, in equal shares of the budget.
@@ -445,8 +529,9 @@ fn whole(articles: &[Article], budget: usize) -> String {
                 has_text |= !heading;
                 continue;
             }
-            // Never cut inside a paragraph, unless it would leave no text at all.
-            if !has_text && !heading {
+            // Never cut inside a paragraph, unless leaving it out would leave
+            // most of the room empty.
+            if !heading && (!has_text || left > share / 2) {
                 section.push_str(GAP);
                 section.push_str(&cut(&unit.markdown, left.saturating_sub(estimate_tokens(GAP))));
             }
@@ -466,7 +551,8 @@ fn whole(articles: &[Article], budget: usize) -> String {
 /// The parts of `articles` that answer `question`, or their openings if the
 /// question matches nothing: they were read, and an empty reply says nothing.
 fn relevant(question: &str, articles: &[Article], budget: usize) -> String {
-    let context = slim(question, articles, &SlimConfig::with_budget(budget));
+    let pieces: Vec<Article> = articles.iter().map(|a| in_pieces(a, budget)).collect();
+    let context = slim(question, &pieces, &SlimConfig::with_budget(budget));
     if context.markdown.is_empty() { whole(articles, budget) } else { context.markdown }
 }
 
@@ -551,6 +637,64 @@ mod tests {
         assert!(out.contains("Truncated") && out.contains("`question`"));
     }
 
+    fn table() -> Article {
+        let rows: String = (0..400)
+            .map(|i| format!("<tr><td>Country {i}</td><td>{} people</td></tr>", 7000 + i))
+            .collect();
+        article(&format!(
+            "<p>Populations of every country in the survey.</p>\
+             <table><tr><th>Name</th><th>Population</th></tr>{rows}</table>"
+        ))
+    }
+
+    #[test]
+    fn a_big_block_after_a_short_one_still_fills_the_budget() {
+        let story =
+            format!("<p>By Jane Doe, staff writer.</p><p>{}</p>", "It went on. ".repeat(1600));
+        for page in [article(&story), table()] {
+            let out = whole(&[page], 2000);
+            let used = estimate_tokens(&out);
+            assert!((1500..=2000).contains(&used), "{used} used");
+            assert!(out.contains("Truncated"));
+        }
+    }
+
+    #[test]
+    fn an_answer_inside_a_block_larger_than_the_budget_is_found() {
+        let filler = "The committee met again and nothing was decided that day. ".repeat(200);
+        let story = article(&format!(
+            "<p>By Jane Doe, staff writer at the paper.</p>\
+             <p>{filler}The bridge was painted cobalt blue in 1931. {filler}</p>\
+             <p>Subscribe to read more stories like this one.</p>"
+        ));
+        let code = article(&format!(
+            "<p>The whole program is listed below.</p><pre><code>{}fn paint_bridge() {{}}\n{}</code></pre>",
+            "let x = compute(1);\n".repeat(900),
+            "let y = compute(2);\n".repeat(900)
+        ));
+        for budget in [170, 430, 1960] {
+            for (page, question, answer) in [
+                (&story, "what colour was the bridge painted", "cobalt blue"),
+                (&table(), "population of Country 377", "7377 people"),
+                (&code, "paint_bridge function", "fn paint_bridge()"),
+            ] {
+                let out = relevant(question, std::slice::from_ref(page), budget);
+                assert!(estimate_tokens(&out) <= budget);
+                assert!(out.contains(answer), "{budget}: {question}\n{out}");
+                assert_eq!(out.matches("```").count() % 2, 0, "a fence left open:\n{out}");
+            }
+        }
+        // A row is only an answer next to the names of its columns.
+        assert!(relevant("population of Country 377", &[table()], 430).contains("| Population"));
+    }
+
+    #[test]
+    fn text_without_spaces_is_not_cut_back_to_the_last_one() {
+        let text = format!("図1 {}", "これは空白のない長い段落です。".repeat(400));
+        let used = estimate_tokens(&cut(&text, 1000));
+        assert!((900..=1000).contains(&used), "{used}");
+    }
+
     #[test]
     fn a_short_page_is_not_called_truncated() {
         let out =
@@ -583,6 +727,25 @@ mod tests {
     }
 
     #[test]
+    fn addresses_are_taken_as_they_were_meant() {
+        let urls = |v: Value| urls_arg(&json!({"urls": v}));
+        let two = ["https://a.com/x", "https://b.com/y"];
+        for given in [
+            "https://a.com/x, https://b.com/y",
+            "https://a.com/x https://b.com/y",
+            "https://a.com/x,https://b.com/y",
+            "https://a.com/x\nhttps://b.com/y",
+        ] {
+            assert_eq!(urls(json!(given)), two, "{given}");
+        }
+        assert_eq!(urls(json!(["en.wikipedia.org/wiki/X"])), ["https://en.wikipedia.org/wiki/X"]);
+        assert_eq!(urls(json!(["https://e.com/a,b"])), ["https://e.com/a,b"]);
+        for odd in ["file:///etc/passwd", "mailto:a@b.c", "nonsense"] {
+            assert_eq!(urls(json!([odd])), [odd]);
+        }
+    }
+
+    #[test]
     fn a_reason_does_not_spend_its_length_on_an_address() {
         let reason = |stage: &str, why: &str| readable((stage.into(), why.into())).1;
         let api = "http 429 for https://api.openalex.org/works?search=a%20b";
@@ -590,6 +753,13 @@ mod tests {
         let network = "network error for https://e.com/a: connection refused";
         assert_eq!(reason("fetch:https://e.com/a", network), "network error: connection refused");
         assert_eq!(reason("search:x", "no answer for now"), "no answer for now");
+        let pdf = "html parse error: https://e.com/a.pdf: unsupported content type application/pdf";
+        assert_eq!(
+            reason("fetch:https://e.com/a.pdf", pdf),
+            "html parse error: unsupported content type application/pdf"
+        );
+        let robots = "blocked by robots.txt: https://e.com/a";
+        assert_eq!(reason("fetch:https://e.com/a", robots), "blocked by robots.txt");
     }
 
     #[test]

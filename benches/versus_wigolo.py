@@ -27,14 +27,13 @@ import queue
 import re
 import statistics
 import subprocess
+import sys
 import threading
 import time
 
 import rustai
 
 BUDGET = 2048
-SOURCES = 5
-FRAME = 60              # what the MCP server's own notice and delimiters cost
 MAX_BEHIND = 1          # questions rustai may answer fewer of
 MAX_SHARE = 0.5         # of the other's median tokens
 TIMEOUT = 180
@@ -70,25 +69,12 @@ def verdict(ours, arms):
                     f"median tokens {median_tokens(ours):.0f} vs {median_tokens(bar):.0f}")
 
 
-def providers(case):
-    if case["scope"] == "academic":
-        return ["arxiv", "openalex", "crossref", "europepmc", "duckduckgo"]
-    if case["scope"] == "community":
-        return ["stackexchange", "hackernews", "github", "duckduckgo"]
-    korean = re.search("[\uac00-\ud7a3]", case["q"])
-    return ["duckduckgo", "wikipedia:ko" if korean else "wikipedia:en"]
-
-
-class Wigolo:
+class Server:
     """Just enough of an MCP client to call a tool over stdio."""
 
-    def __init__(self, command, home):
-        # No inherited environment: an API key in it would change what is measured.
-        env = {"PATH": os.environ["PATH"], "HOME": home, "WIGOLO_TOOLS": "research",
-               "WIGOLO_DATA_DIR": os.path.join(home, ".wigolo")}
-        self.log = open(os.path.join(home, "server.log"), "w")
-        self.proc = subprocess.Popen([command, "mcp"], env=env, stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, stderr=self.log,
+    def __init__(self, command, env=None, log=subprocess.DEVNULL):
+        self.proc = subprocess.Popen(command, env=env, stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=log,
                                      text=True, encoding="utf-8")
         self.lines = queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
@@ -117,7 +103,7 @@ class Wigolo:
             except queue.Empty:
                 raise RuntimeError(f"no reply to {method} in {TIMEOUT}s") from None
             if line is None:
-                raise RuntimeError("wigolo exited; see server.log")
+                raise RuntimeError("the server exited")
             reply = json.loads(line)
             if reply.get("id") != self.id or "method" in reply:
                 continue
@@ -125,11 +111,7 @@ class Wigolo:
                 raise RuntimeError(reply["error"].get("message", "error"))
             return reply["result"]
 
-    def ask(self, arm, case):
-        tool, options = ARMS[arm]
-        args = {"query" if tool == "search" else "question": case["q"], **options}
-        if tool == "search" and case["scope"] == "academic":
-            args["category"] = "papers"         # rustai is told the scope too
+    def call(self, tool, args):
         result = self.request("tools/call", {"name": tool, "arguments": args})
         text = "\n".join(c.get("text", "") for c in result["content"])
         if result.get("isError"):
@@ -142,15 +124,30 @@ class Wigolo:
             self.proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             self.proc.kill()
-        self.log.close()
 
 
-def ask_rustai(case):
-    client = rustai.Client(providers=providers(case), max_tokens=BUDGET)
-    return client.research(case["q"], max_sources=SOURCES).markdown
+def start_wigolo(command, home):
+    # No inherited environment: an API key in it would change what is measured.
+    env = {"PATH": os.environ["PATH"], "HOME": home, "WIGOLO_TOOLS": "research",
+           "WIGOLO_DATA_DIR": os.path.join(home, ".wigolo")}
+    with open(os.path.join(home, "server.log"), "w") as log:
+        return Server([command, "mcp"], env, log)
 
 
-def measure(case, ask, extra=0):
+def ask_wigolo(server, arm, case):
+    tool, options = ARMS[arm]
+    args = {"query" if tool == "search" else "question": case["q"], **options}
+    if tool == "search" and case["scope"] == "academic":
+        args["category"] = "papers"             # rustai is told the scope too
+    return server.call(tool, args)
+
+
+def ask_rustai(server, case):
+    return server.call("research", {"question": case["q"], "scope": case["scope"],
+                                    "max_tokens": BUDGET})
+
+
+def measure(case, ask):
     start = time.monotonic()
     text, error = "", None
     try:
@@ -159,7 +156,7 @@ def measure(case, ask, extra=0):
             error = "nothing returned"
     except Exception as e:                      # noqa: BLE001 -- a failure is a result
         error = str(e) or type(e).__name__
-    return {"id": case["id"], "tokens": rustai.count_tokens(text) + extra if text else 0,
+    return {"id": case["id"], "tokens": rustai.count_tokens(text),
             "answered": answered(text, case["must"]), "error": error,
             "seconds": round(time.monotonic() - start, 1), "text": text}
 
@@ -180,14 +177,15 @@ def main():
         ap.error("--wigolo and --home are needed unless --only rustai")
 
     cases = json.loads(args.questions.read_text(encoding="utf-8"))[:args.limit]
-    wigolo = None if args.only else Wigolo(args.wigolo, args.home)
+    ours = Server([sys.executable, "-m", "rustai._cli", "mcp"])
+    wigolo = None if args.only else start_wigolo(args.wigolo, args.home)
     rows = {"rustai": [], **({} if args.only else {arm: [] for arm in ARMS})}
     for i, case in enumerate(cases):
         # Turn about, so neither side always meets a search engine second.
         order = list(rows) if i % 2 else list(rows)[::-1]
         for arm in order:
-            row = (measure(case, ask_rustai, FRAME) if arm == "rustai"
-                   else measure(case, lambda c, arm=arm: wigolo.ask(arm, c)))
+            row = measure(case, lambda c, arm=arm: ask_rustai(ours, c) if arm == "rustai"
+                          else ask_wigolo(wigolo, arm, c))
             rows[arm].append(row)
             print(f"{case['id']:<16}{arm:<17}{row['tokens']:>7} tokens  "
                   f"{'yes' if row['answered'] else 'no ':<4}{row['seconds']:>6}s  "
@@ -198,6 +196,7 @@ def main():
         print(f"{arm:<17}{score(got):>6}/{len(got)}{median_tokens(got):>15.0f}"
               f"{statistics.median(r['seconds'] for r in got):>10.1f}"
               f"{sum(bool(r['error']) for r in got):>8}")
+    ours.close()
     report = {"date": datetime.date.today().isoformat(), "machine": platform.platform(),
               "rustai": rustai.__version__, "rows": rows}
     if wigolo:
@@ -232,9 +231,6 @@ def self_test():
     # A failed call is a question not answered, and says nothing about size.
     failed = [row(0, False, "timed out")]
     assert median_tokens([row(10, True), row(30, True)] + failed) == 20
-    # The specialist indexes are mostly English and answer nothing in Korean.
-    for scope in ("web", "academic", "community"):
-        assert "duckduckgo" in providers({"scope": scope, "q": "질문"}), scope
     print("self-test passed")
 
 
