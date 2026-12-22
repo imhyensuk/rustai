@@ -872,7 +872,7 @@ other pages mixed in. `heading` asks with the page title and a section heading;
 `words` asks with five rare words from the paragraph and nothing else. The
 ceiling is how often extraction kept the paragraph at all.
 
-| questions | budget | 0.4.0 | now | BM25 over `chunks()` | ceiling |
+| questions | budget | 0.4.0 | 0.5.0 | BM25 over `chunks()` | ceiling |
 |---|---|---|---|---|---|
 | heading (163) | 1,024 | 25% | **85%** | 74% | 90% |
 | heading (163) | 2,048 | 34% | **89%** | 84% | 90% |

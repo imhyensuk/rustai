@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-22
+
+Better answers in less time, and two gaps in the 0.4.0 security work closed.
+What may need attention when upgrading:
+
+- **Contexts change.** The same question over the same pages selects different
+  text, and `relevance` and `score` mean something slightly different.
+- **`research` may leave a slow source out.** Pass `patience=None` when
+  completeness matters more than time, as it often does for scholarly search.
+- **In Rust,** `SearchConfig` has a new public field, and
+  `http::browser::render` takes a third argument, `allow_private`.
+- **Rendering and proxies no longer combine.** With a proxy set, the headless
+  browser is not used.
+
 ### Changed
 
 - **`slim` ranks sections, not single blocks.** A heading matches a question
@@ -40,7 +54,6 @@ All notable changes to this project are documented here. The format follows
   script, for ranking and for `rustai.tokenize`.
 - `slim` compared every candidate with everything already chosen on every
   round. Over five pages at 2,048 tokens it now takes about 25 ms, from 700.
-
 - **A proxy named `localhost` was blocked** by the DNS check added in 0.4.0, as
   was any proxy whose name resolves to a private address.
 - A Chrome left behind by one program stopped every later one from rendering,
@@ -71,10 +84,11 @@ All notable changes to this project are documented here. The format follows
   which holds Alibaba Cloud's metadata service), 0.0.0.0/8, multicast, reserved
   space, and IPv4 addresses wrapped in NAT64, 6to4 or IPv4-compatible IPv6.
 - `serde_json`, `url` and `cookie` are updated past five advisories published
-  since 0.4.0. None is known to be reachable here: the `serde_json` stack
+  since 0.4.0. The three examined are not reachable here: the `serde_json` stack
   overflow needs a feature this build leaves off, the `url` one needs a `blob:`
   URL and only `http` and `https` are accepted, and the `cookie` one concerns
-  encrypted cookies, which are not used.
+  encrypted cookies, which are not used. The other two, also in `serde_json`,
+  were updated past without being examined.
 
 ## [0.4.0] — 2026-11-20
 
