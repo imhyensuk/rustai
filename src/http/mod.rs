@@ -272,6 +272,12 @@ impl std::fmt::Debug for Fetcher {
 }
 
 impl Fetcher {
+    /// Whether the two pace themselves together, as clones do.
+    #[cfg(test)]
+    pub(crate) fn shares_state_with(&self, other: &Fetcher) -> bool {
+        Arc::ptr_eq(&self.last_hit, &other.last_hit) && Arc::ptr_eq(&self.robots, &other.robots)
+    }
+
     /// Build a fetcher with default settings.
     pub fn new() -> Result<Self> {
         Self::with_config(FetchConfig::default())

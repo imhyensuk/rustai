@@ -250,6 +250,10 @@ impl Router {
         &self.fetcher
     }
 
+    pub(crate) fn config(&self) -> &SearchConfig {
+        &self.cfg
+    }
+
     /// How long stragglers get. See [`SearchConfig::patience`].
     pub(crate) fn patience(&self) -> Option<Duration> {
         self.cfg.patience

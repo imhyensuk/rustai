@@ -16,7 +16,7 @@ use crate::error::{Error, Result};
 use crate::http::{FetchConfig, Fetcher, Page};
 use crate::parse::{Article, ExtractOptions, extract_with};
 use crate::rank::{Context, SlimConfig, slim};
-use crate::search::{Router, SearchConfig, SearchOutcome, SearchResult};
+use crate::search::{Provider, Router, SearchConfig, SearchOutcome, SearchResult};
 use crate::sources;
 
 /// How long a source may take before a lower-ranked one is started beside it.
@@ -73,6 +73,15 @@ impl Pipeline {
     /// The underlying fetcher, for reusing its connection pool.
     pub fn fetcher(&self) -> &Fetcher {
         self.router.fetcher()
+    }
+
+    /// This pipeline searching other providers, over the same connections.
+    ///
+    /// The two share one [`Fetcher`], so they also share its pacing: a host is
+    /// owed the same pause whichever of them asks.
+    pub fn with_providers(&self, providers: Vec<Provider>) -> Pipeline {
+        let cfg = SearchConfig { providers, ..self.router.config().clone() };
+        Pipeline { router: Router::new(self.fetcher().clone(), cfg), ..self.clone() }
     }
 
     /// Run a search across the configured providers.
@@ -292,7 +301,6 @@ impl Default for ExtractOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::search::Provider;
 
     #[test]
     fn builder_wires_every_stage() {
@@ -309,6 +317,15 @@ mod tests {
             .unwrap();
         assert_eq!(pipeline.fetcher().config().concurrency, 4);
         assert_eq!(pipeline.slim.max_tokens, 512);
+    }
+
+    #[test]
+    fn changing_providers_keeps_the_fetcher() {
+        let base = Pipeline::new().unwrap();
+        let other = base.with_providers(vec![Provider::Arxiv]);
+        assert!(base.fetcher().shares_state_with(other.fetcher()));
+        assert_eq!(other.router.config().providers, vec![Provider::Arxiv]);
+        assert_eq!(base.router.config().providers.len(), 2);
     }
 
     #[test]
