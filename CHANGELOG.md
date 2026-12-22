@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-23
+
+Reads the paper and the answers rather than the page in front of them, and
+wastes less time and fewer requests doing it. When upgrading:
+
+- **`read` and `research` no longer always return the page at the link.** For
+  Stack Exchange, arXiv, PubMed Central and DOIs they return what the site's API
+  has. `fetch` followed by `extract` gives the page itself.
+- **In Rust,** `FetchConfig` has two new public fields and `Error` a new variant.
+
 ### Added
 
 - **Stack Exchange questions, arXiv papers and articles in Europe PMC are read
@@ -23,8 +33,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- **Scholarly questions take 3.7s on average, from 5.3s,** over five questions
-  asked twice, with as many sources. Web questions are unchanged.
+- **Scholarly questions take 3.7s on average,** over five questions asked twice,
+  where one round in 0.5.0 averaged 7.1s and found fewer sources. Web questions
+  take about as long as before.
   - A search provider is given up on once it takes half as long again as most of
     the others did, and never sooner than 1.5s. `patience` is the most it gets.
   - A page whose site wants a long pause between requests gives its place to the
