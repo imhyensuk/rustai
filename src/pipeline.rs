@@ -101,8 +101,10 @@ impl Pipeline {
     /// text where the page gives a refusal or an abstract. [`Pipeline::fetch`]
     /// always returns the page itself.
     pub async fn read(&self, urls: &[String]) -> Vec<Result<Article>> {
-        let pages: Vec<Result<Page>> = futures_util::stream::iter(urls)
-            .map(|url| sources::read(self.fetcher(), url))
+        // Collected first: mapping the stream itself borrows in a way that keeps
+        // the whole future from being `Send`, and so from being spawned.
+        let reads: Vec<_> = urls.iter().map(|url| sources::read(self.fetcher(), url)).collect();
+        let pages: Vec<Result<Page>> = futures_util::stream::iter(reads)
             .buffered(self.fetcher().config().concurrency)
             .collect()
             .await;
@@ -326,6 +328,15 @@ mod tests {
         assert!(base.fetcher().shares_state_with(other.fetcher()));
         assert_eq!(other.router.config().providers, vec![Provider::Arxiv]);
         assert_eq!(base.router.config().providers.len(), 2);
+    }
+
+    /// Compiling is the test: a server runs these on whichever thread is free.
+    #[test]
+    fn a_pipeline_can_be_used_from_a_spawned_task() {
+        fn spawnable(_: impl Future + Send) {}
+        let pipeline = Pipeline::new().unwrap();
+        spawnable(pipeline.read(&[]));
+        spawnable(pipeline.research("x", 1));
     }
 
     #[test]

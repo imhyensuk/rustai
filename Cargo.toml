@@ -68,6 +68,10 @@ chardetng   = "0.1"
 tokio = { version = "1.53", features = ["full"] }
 libc  = "0.2"
 
+[[test]]
+name = "mcp"
+required-features = ["mcp"]
+
 [[example]]
 name = "bench"
 required-features = []
