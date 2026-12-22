@@ -578,9 +578,10 @@ impl PyContext {
     ///
     /// Keys: `source` and `unit`, which are indices rather than text --
     /// `articles[source].units[unit]` is the block itself -- plus `tokens`
-    /// and the three scores behind the decision: `relevance` (BM25 against
-    /// the query), `density` (nouns and numbers over filler) and the combined
-    /// `score`. Enough to answer "why is this in my context window and that
+    /// and the three scores behind the decision: `relevance` (BM25 of the
+    /// unit's section against the query), `density` (nouns and numbers over
+    /// filler) and the section's combined `score`. Units of one section share
+    /// a `relevance` and a `score`, because they were ranked together. Enough to answer "why is this in my context window and that
     /// paragraph is not".
     ///
     /// These scores rank units *within one query* and are not comparable

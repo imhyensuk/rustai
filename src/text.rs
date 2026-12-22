@@ -27,33 +27,30 @@ pub fn is_cjk(c: char) -> bool {
     )
 }
 
-/// A token is kept if it carries any letter or digit.
-#[inline]
-fn is_meaningful(w: &str) -> bool {
-    w.chars().any(|c| c.is_alphanumeric())
-}
-
 /// Split text into lowercase tokens.
 ///
 /// CJK runs contribute both single characters and adjacent bigrams; a bigram is
 /// what actually discriminates in those scripts, while the unigrams keep recall
 /// for single-character terms.
+///
+/// A word can hold both scripts, because Korean particles attach to a Latin
+/// term without a space: `API를` is one word to Unicode. Each same-script run
+/// is tokenised by its own rule, or a question about `API` misses every
+/// sentence that uses it as an object.
 pub fn tokenize(text: &str) -> Vec<String> {
     let mut out = Vec::with_capacity(text.len() / 5);
     for word in text.unicode_words() {
-        if !is_meaningful(word) {
-            continue;
-        }
-        let cjk_chars: Vec<char> = word.chars().filter(|c| is_cjk(*c)).collect();
-        if cjk_chars.len() * 2 >= word.chars().count() && !cjk_chars.is_empty() {
-            for c in &cjk_chars {
-                out.push(c.to_lowercase().collect());
+        let chars: Vec<char> = word.chars().collect();
+        for run in chars.chunk_by(|a, b| is_cjk(*a) == is_cjk(*b)) {
+            if !run.iter().any(|c| c.is_alphanumeric()) {
+                continue;
             }
-            for pair in cjk_chars.windows(2) {
-                out.push(pair.iter().collect());
+            if is_cjk(run[0]) {
+                out.extend(run.iter().map(|c| c.to_string()));
+                out.extend(run.windows(2).map(|pair| pair.iter().collect::<String>()));
+            } else {
+                out.push(run.iter().collect::<String>().to_lowercase());
             }
-        } else {
-            out.push(word.to_lowercase());
         }
     }
     out
@@ -141,6 +138,15 @@ mod tests {
         assert!(t.contains(&"한".to_string()));
         assert!(t.contains(&"한국".to_string()));
         assert!(t.contains(&"국어".to_string()));
+    }
+
+    #[test]
+    fn a_particle_does_not_hide_the_term_it_follows() {
+        for (text, term) in [("API를", "api"), ("BM25가", "bm25"), ("COVID19바이러스", "covid19")]
+        {
+            assert!(tokenize(text).contains(&term.to_string()), "{text}: {:?}", tokenize(text));
+        }
+        assert!(tokenize("COVID19바이러스").contains(&"바이".to_string()));
     }
 
     #[test]

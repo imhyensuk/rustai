@@ -6,6 +6,35 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **`slim` ranks sections, not single blocks.** A heading matches a question
+  better than the paragraph that answers it, so ranking block by block took the
+  headings and left their paragraphs. A heading and its text are now scored
+  together, with the page title and enclosing headings as context. Given a
+  section heading and five pages, `slim` returns the paragraph beneath it 85%
+  of the time at 1,024 tokens, from 25%; on pages not used while building this,
+  78%. Contexts will differ from 0.4.0 for the same input.
+- `relevance` and `score` in `Context.selected` describe the unit's section,
+  so units of one section share them. The default weights moved toward
+  relevance, and `diversity` now applies between sources only.
+- Function words in a question no longer count toward relevance.
+
+### Fixed
+
+- **A paragraph was discarded as a duplicate of its own heading.** Overlap
+  measures containment, so a heading whose words all appear in the paragraph
+  below read as a perfect match. Headings are left out of that comparison.
+- **A Korean particle hid the Latin term it was attached to.** `API를` was one
+  token, so asking about `API` missed it. Mixed-script words are split by
+  script, for ranking and for `rustai.tokenize`.
+- `slim` compared every candidate with everything already chosen on every
+  round. Over five pages at 2,048 tokens it now takes about 25 ms, from 700.
+
+### Added
+
+- `benches/ranking.py`, which scores the above against plain BM25.
+
 ## [0.4.0] — 2026-11-20
 
 A security release, and the reason it is `0.4.0` rather than a patch: three

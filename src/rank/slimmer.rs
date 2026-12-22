@@ -3,17 +3,26 @@
 //! Given a question and a pile of extracted articles, choose the subset of
 //! Markdown units that best fills a small model's context window.
 //!
+//! Ranking is by *section* — a heading and the text beneath it — because a
+//! heading alone matches a question better than the paragraph that answers it
+//! does. Scored unit by unit, headings took the budget and left their
+//! paragraphs behind, which `benches/ranking.py` measures. What is emitted is
+//! still units, so a section too large for the budget contributes its best
+//! paragraphs.
+//!
 //! Selection is greedy MMR — maximal marginal relevance — over a combined score
 //! of BM25 relevance, information density and document position, with a
-//! redundancy penalty. Redundancy matters more here than in classic retrieval:
+//! redundancy penalty between sources. Redundancy matters more here than in classic retrieval:
 //! web results overlap heavily, and three copies of the same paragraph from
 //! three aggregators is the single most common way to waste a 4k window.
+
+use std::collections::HashSet;
 
 use rayon::prelude::*;
 
 use crate::parse::{Article, Unit, UnitKind};
 use crate::rank::bm25::Bm25;
-use crate::rank::density::density_from_tokens;
+use crate::rank::density::{density_from_tokens, is_stopword};
 use crate::text;
 
 /// Markdown level of the per-source header the slimmer writes.
@@ -25,6 +34,9 @@ const SOURCE_HEADING_LEVEL: usize = 2;
 /// URLs, breadcrumbs, elision markers — not just the units. Reserving here
 /// keeps the estimate close; [`fit_to_budget`] then guarantees it.
 const UNIT_OVERHEAD_TOKENS: usize = 4;
+
+/// Where a section with no heading to end it is cut, in tokens.
+const SECTION_TOKENS: usize = 256;
 
 /// Tuning for [`slim`].
 #[derive(Debug, Clone)]
@@ -40,9 +52,11 @@ pub struct SlimConfig {
     pub density_weight: f32,
     /// Weight of the "earlier in the document" prior.
     pub position_weight: f32,
-    /// How hard to penalise similarity to already-selected units, in `[0, 1]`.
+    /// How hard to penalise similarity to sections already selected from
+    /// *other* sources, in `[0, 1]`. Sections of one page share a vocabulary
+    /// because they share a subject, which is no reason to drop the second.
     pub diversity: f32,
-    /// Units scoring below this are never selected.
+    /// Sections scoring below this are never selected.
     pub min_score: f32,
     /// Information-density floor. A block below it is dropped even when the
     /// budget has room — an unfilled window beats a window full of filler.
@@ -62,10 +76,10 @@ impl Default for SlimConfig {
     fn default() -> Self {
         SlimConfig {
             max_tokens: 2048,
-            relevance_weight: 0.60,
+            relevance_weight: 0.85,
             semantic_weight: 0.5,
-            density_weight: 0.25,
-            position_weight: 0.15,
+            density_weight: 0.10,
+            position_weight: 0.05,
             diversity: 0.35,
             min_score: 0.02,
             min_density: 0.10,
@@ -91,9 +105,9 @@ pub struct Selected {
     pub source: usize,
     /// Index into that article's `units`.
     pub unit: usize,
-    /// Combined score.
+    /// Combined score of the section this unit belongs to.
     pub score: f32,
-    /// Normalised BM25 relevance in `[0, 1]`.
+    /// Normalised relevance of that section, in `[0, 1]`.
     pub relevance: f32,
     /// Information density in `[0, 1]`.
     pub density: f32,
@@ -136,10 +150,20 @@ struct Candidate<'a> {
     unit_idx: usize,
     unit: &'a Unit,
     tokens: Vec<String>,
+    /// The section's score, shared by every unit in it.
     base: f32,
+    /// The section's relevance.
     relevance: f32,
+    /// This unit's own relevance, which orders units within a section.
+    own: f32,
     density: f32,
     boilerplate: u32,
+}
+
+impl Candidate<'_> {
+    fn is_heading(&self) -> bool {
+        self.unit.kind == UnitKind::Heading
+    }
 }
 
 /// Build a context for `query` out of `articles`, under a token budget.
@@ -182,7 +206,13 @@ pub fn slim_with_vectors(
     cfg: &SlimConfig,
     vectors: Option<Vectors<'_>>,
 ) -> Context {
-    let query_tokens = text::tokenize(query);
+    // "how much memory did it use" is a question about memory, but `it` and
+    // `did` match nearly every section of prose. A query made of nothing else
+    // is still a query, so it keeps them.
+    let mut query_tokens = text::tokenize(query);
+    if !query_tokens.iter().all(|t| is_stopword(t)) {
+        query_tokens.retain(|t| !is_stopword(t));
+    }
 
     // Flatten to a unit corpus. Headings are kept even when short because they
     // are what makes an excerpt navigable.
@@ -200,6 +230,7 @@ pub fn slim_with_vectors(
                     tokens: Vec::new(),
                     base: 0.0,
                     relevance: 0.0,
+                    own: 0.0,
                     density: 0.0,
                     boilerplate: 0,
                 });
@@ -234,14 +265,35 @@ pub fn slim_with_vectors(
         c.boilerplate = bp;
     }
 
-    let corpus: Vec<Vec<String>> = candidates.iter().map(|c| c.tokens.clone()).collect();
-    let index = Bm25::from_tokens(&corpus);
-    let raw_relevance = if query_tokens.is_empty() {
-        vec![0.0; candidates.len()]
-    } else {
-        index.score_all(&query_tokens)
-    };
+    let sections = sections(&candidates);
+    let titles: Vec<Vec<String>> =
+        articles.iter().map(|a| text::tokenize(a.title().unwrap_or(""))).collect();
+    let paths: Vec<Vec<String>> = sections
+        .par_iter()
+        .map(|s| text::tokenize(&candidates[s.start].unit.heading_path.join(" ")))
+        .collect();
+
+    // A section is indexed with its page title and enclosing headings: "the
+    // options are" is only an answer about `VACUUM` because of what is above it.
+    let section_tokens: Vec<Vec<&str>> = sections
+        .iter()
+        .zip(&paths)
+        .map(|(s, path)| {
+            let body = candidates[s.clone()].iter().flat_map(|c| &c.tokens);
+            let title = &titles[candidates[s.start].source];
+            title.iter().chain(path).chain(body).map(String::as_str).collect()
+        })
+        .collect();
+    let unit_tokens: Vec<Vec<&str>> =
+        candidates.iter().map(|c| c.tokens.iter().map(String::as_str).collect()).collect();
+    let raw_relevance = Bm25::from_tokens(&section_tokens).score_all(&query_tokens);
+    let raw_own = Bm25::from_tokens(&unit_tokens).score_all(&query_tokens);
     let max_rel = raw_relevance.iter().copied().fold(0.0f32, f32::max);
+    let max_own = raw_own.iter().copied().fold(0.0f32, f32::max);
+    let vocabulary: Vec<HashSet<String>> = sections
+        .iter()
+        .map(|s| candidates[s.clone()].iter().flat_map(|c| c.tokens.iter().cloned()).collect())
+        .collect();
 
     // With no usable query signal, fold relevance's weight into density so the
     // budget still goes to the most informative blocks.
@@ -277,20 +329,35 @@ pub fn slim_with_vectors(
     };
     let w_sem = if vectors.is_some() { cfg.semantic_weight.clamp(0.0, 1.0) } else { 0.0 };
 
-    for ((c, raw), sem) in candidates.iter_mut().zip(&raw_relevance).zip(&semantic) {
-        let lexical = if max_rel > 0.0 { raw / max_rel } else { 0.0 };
-        c.relevance = (1.0 - w_sem) * lexical + w_sem * sem;
+    let blend = |raw: f32, max: f32, sem: f32| {
+        let lexical = if max > 0.0 { raw / max } else { 0.0 };
+        (1.0 - w_sem) * lexical + w_sem * sem
+    };
+    for (s, raw) in sections.iter().zip(&raw_relevance) {
+        // One matching paragraph makes a section relevant, so the best vector
+        // speaks for it; averaging would punish the section for its length.
+        let sem = semantic[s.clone()].iter().copied().fold(0.0f32, f32::max);
+        let relevance = blend(*raw, max_rel, sem);
+
+        let members = &mut candidates[s.clone()];
+        let weight = |c: &Candidate<'_>| c.unit.tokens.max(1) as f32;
+        let density = members.iter().map(|c| c.density * weight(c)).sum::<f32>()
+            / members.iter().map(weight).sum::<f32>();
         // Journalism and documentation both front-load: a decaying prior on
         // document position is a weak signal, but a consistently correct one.
-        let rel_pos = c.unit_idx as f32 / source_lengths[c.source] as f32;
+        let first = &members[0];
+        let rel_pos = first.unit_idx as f32 / source_lengths[first.source] as f32;
         let position = 1.0 - rel_pos * 0.7;
-        c.base = (w_rel * c.relevance + w_den * c.density + cfg.position_weight * position)
-            * c.unit.kind.prior();
+        let base = w_rel * relevance + w_den * density + cfg.position_weight * position;
+        for (i, c) in members.iter_mut().enumerate() {
+            c.base = base;
+            c.relevance = relevance;
+            c.own = blend(raw_own[s.start + i], max_own, semantic[s.start + i]);
+        }
     }
 
     // --- greedy MMR -------------------------------------------------------
     let mut chosen: Vec<usize> = Vec::new();
-    let mut taken = vec![false; candidates.len()];
     let mut used_tokens = 0usize;
     let mut per_source = vec![0usize; articles.len()];
     let mut source_seen = vec![false; articles.len()];
@@ -303,61 +370,76 @@ pub fn slim_with_vectors(
         })
         .collect();
 
-    loop {
-        let mut best: Option<(usize, f32)> = None;
-        for (i, c) in candidates.iter().enumerate() {
-            if taken[i] {
-                continue;
-            }
-            let scaffolding = UNIT_OVERHEAD_TOKENS
-                + if source_seen[c.source] { 0 } else { source_overhead[c.source] };
-            if used_tokens + c.unit.tokens + scaffolding > cfg.max_tokens {
-                continue;
-            }
+    let mut open: Vec<usize> = (0..sections.len()).collect();
+    // Highest similarity to anything taken from another source so far. Kept
+    // running, since only the newest section can raise it.
+    let mut similarity = vec![0.0f32; sections.len()];
+    while let Some((slot, score)) = open
+        .iter()
+        .enumerate()
+        .map(|(slot, &i)| {
+            (slot, candidates[sections[i].start].base - cfg.diversity * similarity[i])
+        })
+        // `>=` on the reversed order keeps the earlier section on a tie.
+        .rev()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+    {
+        if score < cfg.min_score {
+            break;
+        }
+        let picked = open.remove(slot);
+        let source = candidates[sections[picked].start].source;
+
+        // The heading first, then the paragraphs that match best, so a section
+        // larger than what is left still contributes its answer.
+        let mut order: Vec<usize> = sections[picked].clone().collect();
+        order.sort_by(|&a, &b| {
+            let (a, b) = (&candidates[a], &candidates[b]);
+            b.is_heading().cmp(&a.is_heading()).then(b.own.total_cmp(&a.own))
+        });
+        let mut taken: Vec<usize> = Vec::new();
+        let mut spent = if source_seen[source] { 0 } else { source_overhead[source] };
+        let mut from_source = per_source[source];
+        for i in order {
+            let c = &candidates[i];
             // Two distinct legal/CTA phrases in one block is a precise enough
             // signal to reject outright rather than merely score down.
-            if c.boilerplate >= 2 {
-                taken[i] = true;
+            if c.boilerplate >= 2 || (!c.is_heading() && c.density < cfg.min_density) {
                 continue;
             }
-            if c.unit.kind != UnitKind::Heading && c.density < cfg.min_density {
-                taken[i] = true;
-                continue;
-            }
-            if let Some(cap) = cfg.max_tokens_per_source
-                && per_source[c.source] + c.unit.tokens > cap
+            let cost = c.unit.tokens + UNIT_OVERHEAD_TOKENS;
+            // Overlap is containment, so a heading "duplicates" any paragraph
+            // that uses its words -- which is the paragraph worth having.
+            // Headings are neither compared nor compared against.
+            let repeats = |j: &usize| {
+                let other = &candidates[*j];
+                !c.is_heading()
+                    && !other.is_heading()
+                    && overlap(&c.tokens, &other.tokens) >= cfg.dedupe_threshold
+            };
+            if used_tokens + spent + cost > cfg.max_tokens
+                || cfg.max_tokens_per_source.is_some_and(|cap| from_source + c.unit.tokens > cap)
+                || chosen.iter().chain(&taken).any(repeats)
             {
                 continue;
             }
-            let max_sim = chosen
-                .iter()
-                .map(|&j| overlap(&c.tokens, &candidates[j].tokens))
-                .fold(0.0f32, f32::max);
-            if max_sim >= cfg.dedupe_threshold {
-                taken[i] = true; // near-duplicate: never reconsider it
-                continue;
-            }
-            let mmr = c.base - cfg.diversity * max_sim;
-            if mmr < cfg.min_score {
-                continue;
-            }
-            if best.is_none_or(|(_, b)| mmr > b) {
-                best = Some((i, mmr));
-            }
+            spent += cost;
+            from_source += c.unit.tokens;
+            taken.push(i);
         }
-        match best {
-            Some((i, _)) => {
-                let source = candidates[i].source;
-                taken[i] = true;
-                used_tokens += candidates[i].unit.tokens + UNIT_OVERHEAD_TOKENS;
-                if !source_seen[source] {
-                    source_seen[source] = true;
-                    used_tokens += source_overhead[source];
-                }
-                per_source[source] += candidates[i].unit.tokens;
-                chosen.push(i);
+        // A heading with nothing under it answers nothing.
+        if taken.iter().all(|&i| candidates[i].is_heading()) {
+            continue;
+        }
+
+        used_tokens += spent;
+        per_source[source] = from_source;
+        source_seen[source] = true;
+        chosen.extend(taken);
+        for &i in &open {
+            if candidates[sections[i].start].source != source {
+                similarity[i] = similarity[i].max(set_overlap(&vocabulary[i], &vocabulary[picked]));
             }
-            None => break,
         }
     }
 
@@ -370,6 +452,30 @@ pub fn slim_with_vectors(
 
     let tokens = text::estimate_tokens(&markdown);
     Context { query: query.to_string(), markdown, tokens, selected, sources, units_considered }
+}
+
+/// Split candidates into runs that are ranked together.
+///
+/// A heading opens a section unless the one before it is still only headings,
+/// so an `<h2>` followed directly by an `<h3>` stays with the text below both.
+/// Prose with no headings is cut at [`SECTION_TOKENS`] between blocks.
+fn sections(candidates: &[Candidate<'_>]) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let (mut start, mut tokens, mut has_body) = (0, 0, false);
+    for (i, c) in candidates.iter().enumerate() {
+        let new_source = i > 0 && candidates[i - 1].source != c.source;
+        let full = tokens + c.unit.tokens > SECTION_TOKENS;
+        if new_source || (has_body && (c.is_heading() || full)) {
+            out.push(start..i);
+            (start, tokens, has_body) = (i, 0, false);
+        }
+        tokens += c.unit.tokens;
+        has_body |= !c.is_heading();
+    }
+    if start < candidates.len() {
+        out.push(start..candidates.len());
+    }
+    out
 }
 
 /// Render, and if the result overruns the budget, drop the lowest-scoring unit
@@ -388,7 +494,14 @@ fn fit_to_budget(
         let weakest = chosen
             .iter()
             .enumerate()
-            .min_by(|(_, a), (_, b)| candidates[**a].base.total_cmp(&candidates[**b].base))
+            .min_by(|(_, a), (_, b)| {
+                // Within the weakest section, a heading outlives its text.
+                let (a, b) = (&candidates[**a], &candidates[**b]);
+                a.base
+                    .total_cmp(&b.base)
+                    .then(a.is_heading().cmp(&b.is_heading()))
+                    .then(a.own.total_cmp(&b.own))
+            })
             .map(|(pos, _)| pos)
             .expect("chosen is non-empty");
         chosen.remove(weakest);
@@ -526,11 +639,6 @@ fn render(
     (markdown.trim().to_string(), selected, sources)
 }
 
-/// Overlap coefficient: `|A ∩ B| / min(|A|, |B|)`.
-///
-/// Chosen over Jaccard because a short paragraph fully contained in a longer
-/// one scores 1.0 here and only ~0.4 under Jaccard — and containment is exactly
-/// what syndicated copy looks like.
 /// Cosine similarity, normalising as it goes so callers need not.
 ///
 /// Returns 0 for a zero vector or a length mismatch, which is what "no signal"
@@ -548,15 +656,21 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
     if na == 0.0 || nb == 0.0 { 0.0 } else { dot / (na.sqrt() * nb.sqrt()) }
 }
 
+/// Overlap coefficient: `|A ∩ B| / min(|A|, |B|)`.
+///
+/// Chosen over Jaccard because a short paragraph fully contained in a longer
+/// one scores 1.0 here and only ~0.4 under Jaccard — and containment is exactly
+/// what syndicated copy looks like.
 fn overlap(a: &[String], b: &[String]) -> f32 {
-    if a.is_empty() || b.is_empty() {
+    set_overlap(&a.iter().map(String::as_str).collect(), &b.iter().map(String::as_str).collect())
+}
+
+fn set_overlap<T: Eq + std::hash::Hash>(a: &HashSet<T>, b: &HashSet<T>) -> f32 {
+    let (small, large) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    if small.is_empty() {
         return 0.0;
     }
-    let (small, large) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-    let large: std::collections::HashSet<&str> = large.iter().map(String::as_str).collect();
-    let small_set: std::collections::HashSet<&str> = small.iter().map(String::as_str).collect();
-    let hits = small_set.iter().filter(|t| large.contains(**t)).count();
-    hits as f32 / small_set.len() as f32
+    small.iter().filter(|t| large.contains(t)).count() as f32 / small.len() as f32
 }
 
 #[cfg(test)]
@@ -659,6 +773,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_heading_brings_the_paragraph_under_it() {
+        // The answer shares no word with the question except through its
+        // heading, and denser, unrelated prose competes for the same budget.
+        let page = r#"<article><h1>Database manual</h1>
+          <h2>Release history</h2>
+          <p>Version 9.6 shipped in 2016, 10.0 in 2017, 11.0 in 2018, 12.0 in 2019 and 13.0 in 2020, each with 180 fixes.</p>
+          <h2>Vacuum settings</h2>
+          <p>Dead rows are reclaimed by a background worker, which wakes up whenever enough of them have piled up in a table.</p>
+          <h2>Benchmarks</h2>
+          <p>Throughput reached 41,000 transactions per second on 32 cores with 128 GB of memory and 4 NVMe drives.</p>
+          </article>"#;
+        let arts = vec![article("https://db.dev/1", page)];
+        let ctx = slim("vacuum settings", &arts, &SlimConfig::with_budget(70));
+        assert!(ctx.markdown.contains("Dead rows"), "{}", ctx.markdown);
+    }
+
+    #[test]
+    fn a_paragraph_is_not_a_duplicate_of_its_heading() {
+        // Every word of the heading is in the paragraph, which containment
+        // reads as a perfect duplicate -- and is what a good answer looks like.
+        let page = r#"<article><h1>Guide</h1><h2>Event loop</h2>
+          <p>The event loop runs one task at a time and switches whenever a task awaits something that is not ready.</p>
+          </article>"#;
+        let arts = vec![article("https://a.dev/1", page)];
+        let ctx = slim("event loop", &arts, &SlimConfig::with_budget(200));
+        assert!(ctx.markdown.contains("one task at a time"), "{}", ctx.markdown);
     }
 
     #[test]

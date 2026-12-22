@@ -130,6 +130,11 @@ pub fn density(text_in: &str) -> Density {
     density_from_tokens(text_in, &tokens)
 }
 
+/// Whether a token is a function word, in English or Korean.
+pub(crate) fn is_stopword(token: &str) -> bool {
+    STOPWORDS.contains(token)
+}
+
 /// Score with a token list you already have, to avoid re-tokenising.
 pub fn density_from_tokens(raw: &str, tokens: &[String]) -> Density {
     if tokens.is_empty() {
@@ -137,7 +142,7 @@ pub fn density_from_tokens(raw: &str, tokens: &[String]) -> Density {
     }
     let total = tokens.len() as f32;
 
-    let content = tokens.iter().filter(|t| !STOPWORDS.contains(t.as_str())).count() as f32;
+    let content = tokens.iter().filter(|t| !is_stopword(t)).count() as f32;
     let numeric = tokens.iter().filter(|t| t.chars().any(|c| c.is_ascii_digit())).count() as f32;
     let unique: HashSet<&str> = tokens.iter().map(String::as_str).collect();
 

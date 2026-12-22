@@ -324,13 +324,15 @@ articles, papers, READMEs and specs, the classifier is 12 for 12; it costs about
 Given a question and a pile of articles, choose the units that best fill a
 budget:
 
-- **BM25** relevance at unit granularity, so you get the two paragraphs that
-  answer the question rather than the page that contains them.
+- **BM25** relevance by section — a heading with the text beneath it — so you
+  get the paragraphs that answer the question, not the page that contains them
+  and not just the heading that names it. A section too large for what is left
+  of the budget contributes its best paragraphs.
 - **Information density** — content-word ratio, numeric ratio, type-token ratio,
   minus an explicit boilerplate penalty. This is what separates a dense factual
   paragraph from *"In this article we will explore some of the things you need to
   know"*, which matches query terms perfectly and says nothing.
-- **MMR selection** with an overlap-coefficient redundancy penalty, because three
+- **MMR selection** with an overlap-coefficient redundancy penalty between sources, because three
   copies of the same syndicated paragraph is the most common way to waste a
   window.
 
@@ -343,7 +345,8 @@ a model you already run and cosine similarity folds into the same selection —
 this library bundles no embedding model, because that would trade a keyless
 install and a fast build for a few hundred megabytes of weights. Swept over
 nine questions with a multilingual MiniLM, the blend beats both ends: pure BM25
-answers 96%, pure cosine 96%, half and half 100%.
+answers 96%, pure cosine 96%, half and half 100%. (Measured on the 0.4.0
+ranking, and not yet repeated on the one described above.)
 
 ### 5. Or: chunks, if the destination is a vector store
 
@@ -747,7 +750,7 @@ masked in `Debug` output, but they are still in your process and your config.
 
 ## Benchmarks
 
-Five, because they measure different things and only one of them is about speed.
+Six, because they measure different things and only one of them is about speed.
 Each is a script in `benches/`, so every number here is one you can re-run.
 
 | Benchmark | Question | Command |
@@ -755,6 +758,7 @@ Each is a script in `benches/`, so every number here is one you can re-run.
 | `benchmark.py` | How fast is extraction? | `python benches/benchmark.py` |
 | `quality.py` | Did extraction keep the article? | `python benches/quality.py /tmp/rustai-pages` |
 | `retrieval.py` | Did the answer reach the window? | `python benches/retrieval.py` |
+| `ranking.py` | Did it pick the right paragraph? | `python benches/ranking.py /tmp/rustai-pages` |
 | `tokens.py` | What did the question cost? | `python benches/tokens.py` |
 | `hybrid.py` | Do embeddings earn their keep? | `python benches/hybrid.py` |
 
@@ -836,6 +840,30 @@ is checked, because a benchmark counting only tokens would reward returning
 nothing. On a 3B model with a 32k window the raw pages behind "딥러닝이 뭐야?"
 do not fit at all, at 593,439 tokens; the context that answers it is 1,627.
 
+### Did it pick the right paragraph?
+
+```bash
+python benches/ranking.py /tmp/rustai-pages
+```
+
+One right paragraph per question, taken from the page's own HTML, with four
+other pages mixed in. `heading` asks with the page title and a section heading;
+`words` asks with five rare words from the paragraph and nothing else. The
+ceiling is how often extraction kept the paragraph at all.
+
+| questions | budget | 0.4.0 | now | BM25 over `chunks()` | ceiling |
+|---|---|---|---|---|---|
+| heading (163) | 1,024 | 25% | **85%** | 74% | 90% |
+| heading (163) | 2,048 | 34% | **89%** | 84% | 90% |
+| words (183) | 1,024 | 84% | 84% | 84% | 84% |
+| heading, unseen pages (142) | 1,024 | — | **78%** | 70% | 91% |
+| heading, unseen pages (142) | 2,048 | — | **84%** | 78% | 91% |
+
+The unseen pages are sixteen that were not looked at while the ranking was
+being changed; expect those numbers rather than the first ones. Every question
+here uses words from the page, so none of this says how well a question phrased
+some other way will do.
+
 ### Did the answer arrive?
 
 ```bash
@@ -845,8 +873,10 @@ python benches/retrieval.py
 Nine questions spanning explanation, an event on a date, and a current-value
 lookup. Each carries the patterns any correct source would contain, so the
 measurement holds no model and no prompt and does not move when you change
-either: **answer present 96%, 90% of the budget spent on sources that mention
-the subject, median 3.2s.**
+either: **answer present 96%, 98% of the budget spent on sources that mention
+the subject, median 2.6s.** Read the first number loosely. Some patterns appear
+in the question itself, and it said 96% through a release whose ranking was
+missing most answers; `ranking.py` exists because this did not notice.
 
 Adding a caller's embedding model takes the first number to 100% at
 `semantic_weight` between 0.25 and 0.5 — `python benches/hybrid.py` sweeps it.

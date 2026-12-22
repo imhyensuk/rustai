@@ -74,23 +74,6 @@ pub enum UnitKind {
     Table,
 }
 
-impl UnitKind {
-    /// Weight applied when ranking, before relevance.
-    ///
-    /// Headings are short but carry the document's structure, so they punch
-    /// above their token count; boilerplate-prone list items punch below.
-    pub(crate) fn prior(self) -> f32 {
-        match self {
-            UnitKind::Heading => 1.25,
-            UnitKind::Paragraph => 1.0,
-            UnitKind::Code => 0.95,
-            UnitKind::Table => 0.9,
-            UnitKind::Quote => 0.85,
-            UnitKind::ListItem => 0.8,
-        }
-    }
-}
-
 /// One addressable block of an article.
 ///
 /// This is the unit the context slimmer ranks, selects and emits, so it carries

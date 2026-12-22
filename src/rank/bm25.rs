@@ -4,7 +4,7 @@
 //! granularity is the whole point: the answer to a question is usually two
 //! paragraphs of a page, and a page-level ranker cannot tell you which two.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::text;
 
@@ -29,12 +29,12 @@ pub struct Bm25 {
 
 impl Bm25 {
     /// Index a corpus of already-tokenised documents.
-    pub fn from_tokens(docs: &[Vec<String>]) -> Self {
+    pub fn from_tokens<T: AsRef<str>>(docs: &[Vec<T>]) -> Self {
         Self::from_tokens_with(docs, DEFAULT_K1, DEFAULT_B)
     }
 
     /// Index with explicit parameters.
-    pub fn from_tokens_with(docs: &[Vec<String>], k1: f32, b: f32) -> Self {
+    pub fn from_tokens_with<T: AsRef<str>>(docs: &[Vec<T>], k1: f32, b: f32) -> Self {
         let mut tf: Vec<HashMap<String, u32>> = Vec::with_capacity(docs.len());
         let mut df: HashMap<String, u32> = HashMap::new();
         let mut len = Vec::with_capacity(docs.len());
@@ -43,7 +43,7 @@ impl Bm25 {
         for doc in docs {
             let mut counts: HashMap<String, u32> = HashMap::new();
             for t in doc {
-                *counts.entry(t.clone()).or_insert(0) += 1;
+                *counts.entry(t.as_ref().to_string()).or_insert(0) += 1;
             }
             for term in counts.keys() {
                 *df.entry(term.clone()).or_insert(0) += 1;
@@ -81,25 +81,37 @@ impl Bm25 {
         (1.0 + (n - df + 0.5) / (df + 0.5)).ln()
     }
 
-    /// BM25 score of document `idx` against a tokenised query.
-    pub fn score(&self, query: &[String], idx: usize) -> f32 {
+    /// The distinct query terms with their IDF, which no document changes.
+    fn weigh<'q>(&self, query: &'q [String]) -> Vec<(&'q str, f32)> {
+        let distinct: HashSet<&str> = query.iter().map(String::as_str).collect();
+        let mut terms: Vec<_> = distinct.into_iter().map(|t| (t, self.idf(t))).collect();
+        // Float addition is not associative, and hash order varies per run.
+        terms.sort_unstable_by_key(|(t, _)| *t);
+        terms
+    }
+
+    fn score_weighed(&self, terms: &[(&str, f32)], idx: usize) -> f32 {
         let Some(tf) = self.tf.get(idx) else { return 0.0 };
-        let dl = self.len[idx] as f32;
-        let norm = 1.0 - self.b + self.b * (dl / self.avgdl);
-        let mut total = 0.0;
-        for term in query {
-            let f = tf.get(term).copied().unwrap_or(0) as f32;
-            if f == 0.0 {
-                continue;
-            }
-            total += self.idf(term) * (f * (self.k1 + 1.0)) / (f + self.k1 * norm);
-        }
-        total
+        let norm = 1.0 - self.b + self.b * (self.len[idx] as f32 / self.avgdl);
+        terms
+            .iter()
+            .filter_map(|(term, idf)| {
+                let f = *tf.get(*term)? as f32;
+                Some(idf * (f * (self.k1 + 1.0)) / (f + self.k1 * norm))
+            })
+            .sum()
+    }
+
+    /// BM25 score of document `idx` against a tokenised query. A repeated
+    /// query term counts once.
+    pub fn score(&self, query: &[String], idx: usize) -> f32 {
+        self.score_weighed(&self.weigh(query), idx)
     }
 
     /// Score every document, in index order.
     pub fn score_all(&self, query: &[String]) -> Vec<f32> {
-        (0..self.tf.len()).map(|i| self.score(query, i)).collect()
+        let terms = self.weigh(query);
+        (0..self.tf.len()).map(|i| self.score_weighed(&terms, i)).collect()
     }
 }
 
