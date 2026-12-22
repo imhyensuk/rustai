@@ -31,13 +31,16 @@ Repository    = "https://github.com/imhyensuk/rustai"
 Issues        = "https://github.com/imhyensuk/rustai/issues"
 Changelog     = "https://github.com/imhyensuk/rustai/blob/main/CHANGELOG.md"
 
+[project.scripts]
+rustai = "rustai._cli:main"
+
 [project.optional-dependencies]
 dev = ["pytest>=7", "maturin>=1.7,<2.0"]
 
 [tool.maturin]
 module-name      = "rustai._rustai"
 python-source    = "python"
-features         = ["python", "pyo3/extension-module"]
+features         = ["python", "mcp", "pyo3/extension-module"]
 strip            = true
 
 [tool.pytest.ini_options]

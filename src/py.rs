@@ -1351,6 +1351,15 @@ fn parse_sitemap(py: Python<'_>, xml: &str) -> PyResult<Py<PyAny>> {
     to_dict(py, &crate::search::parse_sitemap(xml)?)
 }
 
+/// Run the MCP server until the app on the other end goes away.
+#[cfg(feature = "mcp")]
+#[pyfunction]
+fn _serve_mcp(py: Python<'_>, contact_email: Option<String>, max_tokens: usize) -> PyResult<()> {
+    let runtime = runtime()?;
+    let config = crate::mcp::Config { contact_email, max_tokens };
+    Ok(py.detach(|| runtime.block_on(crate::mcp::serve(config)))?)
+}
+
 /// The compiled extension module.
 #[pymodule]
 #[pyo3(name = "_rustai")]
@@ -1379,6 +1388,9 @@ pub fn rustai_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(canonical_url, m)?)?;
     m.add_function(wrap_pyfunction!(parse_feed, m)?)?;
     m.add_function(wrap_pyfunction!(parse_sitemap, m)?)?;
+
+    #[cfg(feature = "mcp")]
+    m.add_function(wrap_pyfunction!(_serve_mcp, m)?)?;
 
     m.add("RustaiError", m.py().get_type::<RustaiError>())?;
     m.add("NetworkError", m.py().get_type::<NetworkError>())?;
