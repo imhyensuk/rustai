@@ -34,10 +34,25 @@ order, which was chosen because it is the library's own.
 `seoul_weather` was missed every time: weather pages fill in the temperature
 with a script, and nothing here runs one.
 
+## Does a small model call the tools?
+
+A separate, small trial: Qwen3 4B Instruct 2507 (4-bit, MLX), given the server's
+own tool list, one try per question, counting only whether the first reply was a
+call.
+
+| Description of `read` | Questions with a URL | Questions needing no tool |
+|---|---|---|
+| What it does | 4 of 10 | 0 of 3 |
+| And when to use it | 7 of 10 | 0 of 3 |
+
+The longer one shipped. Six of the ten questions had been seen before it was
+written (2, then 4 called); four had not (2, then 3). One model and thirteen
+questions show a direction, not a rate.
+
 ## What this does not show
 
-- No model is in the loop. The words of an answer being present is not a model
-  answering correctly.
+- No model is in the loop in the runs of twenty questions. The words of an answer
+  being present is not a model answering correctly.
 - One person wrote the questions and the patterns.
 - Search engines answer differently by day and place.
 - wigolo was not installed or measured. Nothing here says rustai is better or

@@ -229,7 +229,9 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "read",
-            "Read web pages by URL and return their main text, without menus or ads.",
+            "Read web pages by URL and return their main text, without menus or ads. \
+             Use whenever the user gives a URL, even one you know: you cannot see a page \
+             without this tool.",
             "urls",
             json!({
                 "urls": {
@@ -763,6 +765,16 @@ mod tests {
         );
         let robots = "blocked by robots.txt: https://e.com/a";
         assert_eq!(reason("fetch:https://e.com/a", robots), "blocked by robots.txt");
+    }
+
+    /// A 4B model given an address answered from memory six times in ten while
+    /// `read` said only what it does.
+    #[test]
+    fn each_tool_says_when_to_use_it() {
+        for tool in tools() {
+            let description = tool.description.unwrap();
+            assert!(description.contains("Use "), "{}: {description}", tool.name);
+        }
     }
 
     #[test]
